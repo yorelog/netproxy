@@ -21,11 +21,10 @@
 
 - **慢速 URL 自动识别** — 直连失败或延迟超过阈值（默认 `1200ms`）即视为网络不佳，仅对受影响的域名走代理。
 - **真正覆盖页面子资源** — 通过 `chrome.webRequest` 观察页面加载的脚本、样式、图片、字体、XHR/fetch、iframe 等 URL，坏的不只是主域名。
-- **Rust / WASM 核心** — 上游解析、探测判定、规则匹配、PAC 生成全部由 `wasm-core` 完成，扩展只负责调用浏览器 API。
+- **Rust / WASM 核心** — 上游解析、探测判定、PAC 生成全部由 `wasm-core` 完成，扩展只负责调用浏览器 API。
 - **灵活的路由规则** — 支持自动、手动直连、手动走代理；手动规则优先于自动判定。
 - **HTTP 与 SOCKS5 上游** — 默认端口分别为 `7891` / `7892`，省略端口自动补齐，支持 URL 内置认证。
 - **mihomo 模式** — 通过 mihomo（Clash Meta）API 自动测速并切换最快节点；提升不足 15% 时不切换，避免抖动。
-- **mihomo 规则测试** — 输入任意 URL，即时查看它命中了 mihomo 配置中的哪条规则、最终解析到哪个动作，以及是否被广告规则拦截。
 - **清爽的中文弹窗** — 深色 / 浅色自适应，卡片可折叠并持久化折叠状态，当前页面默认展开。
 
 ## 🧭 工作原理
@@ -43,7 +42,6 @@
    └─ 失败或过慢
         │
         ├─ [mihomo 模式] 经 API 测速并切换到最快节点
-        ├─ [mihomo 模式] 匹配 /rules，记录命中的规则 / 广告规则
         │
         ▼
    经上游代理探测 (HTTP / SOCKS5)
@@ -56,7 +54,7 @@
 ```
 
 1. **直连探测**：后台临时将 `chrome.proxy` 设为 `DIRECT`（停用扩展时不会改动代理设置），用 `fetch(HEAD)` 测量直连耗时。
-2. **mihomo 优化与规则匹配**：开启 mihomo 模式时，每次探测都会顺带评估该 URL 在 mihomo `/rules` 中的命中结果；仅当直连不佳时，才会触发 mihomo 节点测速与切换。
+2. **mihomo 节点优化**：开启 mihomo 模式且直连不佳时，经 mihomo API 测速并切换到最快节点。
 3. **上游探测**：仅在直连不佳且配置了上游代理时，临时将浏览器代理设为该上游，再次测量延迟；测完立即恢复 PAC。
 4. **路由**：手动规则优先级最高；自动模式下，判定为不佳且上游可用的域名走上游代理（`PROXY host:port; DIRECT` 或 `SOCKS5 host:port; DIRECT`），其余域名及 `localhost` / `.local` 直连。
 5. **持久化**：配置、规则和最近探测结果保存在 `chrome.storage.local`（键 `netproxy_state`），后台按 `probe_interval_secs`（默认 `45s`）重新探测近期域名。
@@ -128,22 +126,6 @@ rustup target add wasm32-unknown-unknown
 
 > 注意：切换 mihomo 分组节点是 mihomo 的全局操作，会影响该分组承载的所有流量，不只是当前浏览器。直连良好的 URL 不会触发测速或节点切换。
 
-### 测试规则与广告规则
-
-在 **上游代理与检测 → mihomo 模式** 中输入 URL 并点击 **测试规则**（或按回车），netproxy 会通过 mihomo API 读取当前规则配置并给出结果：
-
-- 调用 `GET /rules` 获取完整规则列表（自动跳过已禁用规则，并做 60 秒缓存），同时调用 `GET /proxies` 解析分组当前选择。
-- Rust/WASM 的 `match_mihomo_rule` 按 mihomo 规则顺序匹配，支持 `Domain`、`DomainSuffix`、`DomainKeyword`、`DomainWildcard`、`IPCIDR` / `IPCIDR6` 与 `Match`；无法基于 URL 判定的规则（如 `ProcessName`、`GeoIP`）会被跳过并计数。
-- 命中后沿选择器分组的 `now` 链一直解析到最终动作，例如：`⛔️ 广告拦截 → 🛑 全球拦截 → REJECT`。
-- 最终动作为 `REJECT` / `REJECT-DROP` 时标记为 **广告规则 · 已拦截**，结果区域以醒目样式展示。
-
-检测到的 URL 列表也会在开启 mihomo 模式时显示每条探测命中的规则，例如：
-
-```text
-广告规则: #1 DomainSuffix ad.test → 🛑 全球拦截 → REJECT
-mihomo 规则: #115 DomainSuffix api.example.com → 🔰 节点选择 → fast-node
-```
-
 ## ⚙️ 配置参考
 
 配置保存在 `chrome.storage.local` 的 `netproxy_state` 中：
@@ -168,7 +150,7 @@ mihomo 规则: #115 DomainSuffix api.example.com → 🔰 节点选择 → fast-
 netproxy/
 ├── wasm-core/                  Rust 核心
 │   ├── Cargo.toml
-│   └── src/lib.rs              规则、探测判定、mihomo API 解析与节点选择、规则匹配、PAC 生成
+│   └── src/lib.rs              探测判定、mihomo API 解析与节点选择、PAC 生成
 ├── extension/                  Chrome Manifest V3 扩展
 │   ├── manifest.json
 │   ├── background.js           Service Worker：探测、chrome.proxy、标签页与子资源监听
@@ -178,13 +160,13 @@ netproxy/
 │   └── icons/
 ├── scripts/build-wasm.sh       构建 WASM 并复制到 extension/wasm/
 └── tests/
-    ├── wasm_core_test.mjs      WASM 桥接、规则匹配与 PAC 执行测试
+    ├── wasm_core_test.mjs      WASM 桥接与 PAC 执行测试
     └── extension_e2e_test.mjs  Chromium 端到端测试（含模拟 HTTP/SOCKS5 上游与 mihomo API）
 ```
 
 Rust 导出函数（通过 JSON 字符串通信）：
 
-`parse_upstream` · `parse_mihomo_api` · `pick_mihomo_node` · `match_mihomo_rule` · `update_rule` · `remove_rule` · `find_rule` · `classify_probe` · `build_pac`
+`parse_upstream` · `parse_mihomo_api` · `pick_mihomo_node` · `update_rule` · `remove_rule` · `find_rule` · `classify_probe` · `build_pac`
 
 ## 🧪 测试
 
@@ -192,11 +174,11 @@ Rust 导出函数（通过 JSON 字符串通信）：
 # Rust 单元测试（宿主目标，18 个用例）
 cargo test --manifest-path wasm-core/Cargo.toml
 
-# 通过扩展同款 JS 桥接加载真实 WASM，测试导出函数、规则匹配与生成的 PAC
+# 通过扩展同款 JS 桥接加载真实 WASM，测试导出函数与生成的 PAC
 node tests/wasm_core_test.mjs
 
 # Chromium 端到端测试：加载扩展，使用本地模拟的慢速站点、HTTP 代理、SOCKS5 代理与 mihomo API
-# 覆盖默认端口规范化、规则 / 广告规则测试、mihomo 鉴权、测速与节点切换、探测分类、PAC 路由、手动规则、开关与徽标
+# 覆盖默认端口规范化、mihomo 鉴权、测速与节点切换、探测分类、PAC 路由、手动规则、开关与徽标
 node tests/extension_e2e_test.mjs
 ```
 
@@ -208,6 +190,5 @@ node tests/extension_e2e_test.mjs
 - **首次访问**：首次访问某个慢站点时若尚无探测结果，本次导航会按 PAC 直连；探测完成后后续请求才会切到上游代理。也可在弹窗中手动点击“检测当前页面”。
 - **探测方式**：使用 HTTP `HEAD`；部分站点对 `HEAD` 返回 405 / 403 仍视为可达，仅用于衡量延迟和连通性。
 - **回退行为**：上游代理不可用时，自动模式回退直连；手动“走代理”规则在上游失败时由 Chrome 回退直连（PAC 为 `PROXY ...; DIRECT`）。
-- **规则匹配范围**：mihomo 规则测试基于 URL 的主机名与 IP，无法判断进程名等上下文，`ProcessName`、`GeoIP` 等规则会被跳过并在结果中计数；仅支持 `http` / `https` 链接。
 - **并发与频率**：自动发现子资源主机的探测有频率限制和并发队列上限（最多 24 个待处理），避免页面资源过多时阻塞。
 - **本地存储与安全**：带认证信息的代理 URL 与 mihomo API Secret 会以明文保存在本机 Chrome 扩展存储中，请仅在个人设备使用。若把 mihomo API 暴露在局域网地址并设置了 `secret`，请确保只信任本机 / 局域网环境。
