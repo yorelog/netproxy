@@ -1,0 +1,76 @@
+name: Build and Release Extension
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    name: Build & Release
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Set up Rust (wasm32)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+
+      - name: Cache Rust build
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: wasm-core
+
+      - name: Build WASM core
+        run: ./scripts/build-wasm.sh
+
+      - name: Run Rust tests
+        run: cargo test --manifest-path wasm-core/Cargo.toml
+
+      - name: Run WASM tests
+        run: node tests/wasm_core_test.mjs
+
+      - name: Package extension
+        id: package
+        run: |
+          set -euo pipefail
+
+          MANIFEST_VERSION="$(node -p "require('./extension/manifest.json').version")"
+          if [[ "${GITHUB_REF_TYPE}" == "tag" ]]; then
+            RELEASE_TAG="${GITHUB_REF_NAME}"
+          else
+            RELEASE_TAG="v${MANIFEST_VERSION}"
+          fi
+
+          if [[ "${RELEASE_TAG}" != "v${MANIFEST_VERSION}" ]]; then
+            echo "::error::Tag ${RELEASE_TAG} does not match extension/manifest.json version ${MANIFEST_VERSION}"
+            exit 1
+          fi
+
+          mkdir -p dist
+          ZIP="dist/netproxy-extension-${RELEASE_TAG}.zip"
+          (cd extension && zip -r -9 "../${ZIP}" .)
+          sha256sum "${ZIP}" > "${ZIP}.sha256"
+
+          echo "tag=${RELEASE_TAG}" >> "${GITHUB_OUTPUT}"
+          echo "zip=${ZIP}" >> "${GITHUB_OUTPUT}"
+          unzip -l "${ZIP}" | tail -n 5
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.package.outputs.tag }}
+          name: netproxy ${{ steps.package.outputs.tag }}
+          target_commitish: ${{ github.sha }}
+          generate_release_notes: true
+          fail_on_unmatched_files: true
+          files: dist/*
