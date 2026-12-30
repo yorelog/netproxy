@@ -897,6 +897,45 @@ select:focus {
   min-width: 0;
 }
 
+.page-host-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 9px;
+  border-radius: 9px;
+  border: 1px solid var(--border);
+  background: var(--panel-2);
+  min-width: 0;
+}
+
+.page-host-main,
+.page-host-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.page-host-main {
+  overflow: hidden;
+}
+
+.page-host-main .hostname {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.page-host-actions {
+  flex: 0 0 auto;
+}
+
+.page-host-actions .btn {
+  padding: 4px 7px;
+  font-size: 10px;
+}
+
 .probe-row.poor {
   border-color: color-mix(in srgb, var(--bad) 34%, var(--border));
   background: linear-gradient(90deg, var(--bad-bg), var(--panel-2) 70%);

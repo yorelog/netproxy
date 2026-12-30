@@ -182,9 +182,6 @@
     pickMihomoNode,
     matchMihomoRule,
     constants: {
-      DEFAULT_HTTP_PORT: 7891,
-      DEFAULT_SOCKS5_PORT: 7892,
-      DEFAULT_UPSTREAM: 'http://127.0.0.1:7891',
       DEFAULT_MIHOMO_API_PORT: 9090,
       DEFAULT_MIHOMO_API: 'http://127.0.0.1:9090',
     },

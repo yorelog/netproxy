@@ -12,26 +12,26 @@ const version = await NetproxyWasm.init({ bytes: wasmBytes });
 console.log('core:', version);
 assert.match(version, /netproxy 0\.4\.0 \(wasm\)/);
 
-// --- upstream parsing & default ports ---
+// --- upstream parsing ---
 {
-  const http = await NetproxyWasm.parseUpstream('http://127.0.0.1');
+  const http = await NetproxyWasm.parseUpstream('http://127.0.0.1:24001');
   assert.equal(http.ok, true);
   assert.equal(http.scheme, 'http');
-  assert.equal(http.port, 7891);
-  assert.equal(http.url, 'http://127.0.0.1:7891');
+  assert.equal(http.port, 24001);
+  assert.equal(http.url, 'http://127.0.0.1:24001');
 
-  const socks = await NetproxyWasm.parseUpstream('socks5://127.0.0.1');
+  const socks = await NetproxyWasm.parseUpstream('socks5://127.0.0.1:24002');
   assert.equal(socks.ok, true);
   assert.equal(socks.scheme, 'socks5');
-  assert.equal(socks.port, 7892);
-  assert.equal(socks.url, 'socks5://127.0.0.1:7892');
+  assert.equal(socks.port, 24002);
+  assert.equal(socks.url, 'socks5://127.0.0.1:24002');
 
   const socksh = await NetproxyWasm.parseUpstream('socks5h://127.0.0.1:1080');
   assert.equal(socksh.ok, true);
   assert.equal(socksh.scheme, 'socks5');
   assert.equal(socksh.port, 1080);
 
-  const auth = await NetproxyWasm.parseUpstream('http://user:pass@127.0.0.1:7891');
+  const auth = await NetproxyWasm.parseUpstream('http://user:pass@127.0.0.1:24001');
   assert.equal(auth.ok, true);
   assert.equal(auth.username, 'user');
   assert.equal(auth.password, 'pass');
@@ -40,6 +40,10 @@ assert.match(version, /netproxy 0\.4\.0 \(wasm\)/);
   const bad = await NetproxyWasm.parseUpstream('ftp://127.0.0.1');
   assert.equal(bad.ok, false);
   assert.match(bad.error, /仅支持/);
+
+  const missingPort = await NetproxyWasm.parseUpstream('http://127.0.0.1');
+  assert.equal(missingPort.ok, false);
+  assert.match(missingPort.error, /必须包含端口/);
 
   const badPort = await NetproxyWasm.parseUpstream('http://127.0.0.1:99999');
   assert.equal(badPort.ok, false);
@@ -124,21 +128,30 @@ assert.match(version, /netproxy 0\.4\.0 \(wasm\)/);
   const pacHttp = await NetproxyWasm.buildPac({
     rules: uniqueRules,
     poorHosts: ['bad.test'],
+    forcedHosts: ['resource.test'],
     autoRoute: true,
     proxyType: 'http',
     proxyHost: '127.0.0.1',
-    proxyPort: 7891,
+    proxyPort: 24001,
   });
-  assert.match(pacHttp, /var PROXY_FALLBACK = "PROXY 127\.0\.0\.1:7891; DIRECT";/);
+  assert.match(pacHttp, /var PROXY_FALLBACK = "PROXY 127\.0\.0\.1:24001; DIRECT";/);
 
   const findProxy = vm.runInNewContext(`${pacHttp}\nFindProxyForURL`, {});
-  assert.equal(findProxy('https://manual-proxy.test/', 'manual-proxy.test'), 'PROXY 127.0.0.1:7891; DIRECT');
+  assert.equal(findProxy('https://manual-proxy.test/', 'manual-proxy.test'), 'PROXY 127.0.0.1:24001; DIRECT');
   assert.equal(findProxy('https://manual-direct.test/', 'manual-direct.test'), 'DIRECT');
-  assert.equal(findProxy('https://a.wild.test/', 'a.wild.test'), 'PROXY 127.0.0.1:7891; DIRECT');
-  assert.equal(findProxy('https://bad.test/', 'bad.test'), 'PROXY 127.0.0.1:7891; DIRECT');
+  assert.equal(findProxy('https://a.wild.test/', 'a.wild.test'), 'PROXY 127.0.0.1:24001; DIRECT');
+  assert.equal(findProxy('https://bad.test/', 'bad.test'), 'PROXY 127.0.0.1:24001; DIRECT');
+  assert.equal(findProxy('https://resource.test/', 'resource.test'), 'PROXY 127.0.0.1:24001');
   assert.equal(findProxy('https://good.test/', 'good.test'), 'DIRECT');
   assert.equal(findProxy('http://localhost/', 'localhost'), 'DIRECT');
   assert.equal(findProxy('http://printer.local/', 'printer.local'), 'DIRECT');
+
+  const pacNoUpstream = await NetproxyWasm.buildPac({
+    poorHosts: ['slow.test'],
+    autoRoute: true,
+  });
+  const findProxyNoUpstream = vm.runInNewContext(`${pacNoUpstream}\nFindProxyForURL`, {});
+  assert.equal(findProxyNoUpstream('https://slow.test/', 'slow.test'), 'DIRECT');
 
   const pacSocks = await NetproxyWasm.buildPac({
     rules: [],
@@ -146,9 +159,9 @@ assert.match(version, /netproxy 0\.4\.0 \(wasm\)/);
     autoRoute: true,
     proxyType: 'socks5',
     proxyHost: '127.0.0.1',
-    proxyPort: 7892,
+    proxyPort: 24002,
   });
-  assert.match(pacSocks, /SOCKS5 127\.0\.0\.1:7892/);
+  assert.match(pacSocks, /SOCKS5 127\.0\.0\.1:24002/);
 
   const pacDisabledAuto = await NetproxyWasm.buildPac({
     rules: [],
@@ -156,7 +169,7 @@ assert.match(version, /netproxy 0\.4\.0 \(wasm\)/);
     autoRoute: false,
     proxyType: 'socks5',
     proxyHost: '127.0.0.1',
-    proxyPort: 7892,
+    proxyPort: 24002,
   });
   const findProxy2 = vm.runInNewContext(`${pacDisabledAuto}\nFindProxyForURL`, {});
   assert.equal(findProxy2('https://bad.test/', 'bad.test'), 'DIRECT');

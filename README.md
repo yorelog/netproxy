@@ -15,15 +15,15 @@
 
 ---
 
-**netproxy** 是一个无守护进程的 Chrome 扩展：它持续检测你访问的页面及其子资源，找出直连失败或延迟过高的 URL，并把它们精准路由到本机代理。核心逻辑由 **Rust** 编写并编译为 **WebAssembly**，全部运行在扩展内部，无需额外程序，也不会监听任何本地端口。
+**netproxy** 是一个无守护进程的 Chrome 扩展：它检测当前页面，并观察该页实际请求的 host，将已发现的 host 路由到本机代理。核心逻辑由 **Rust** 编写并编译为 **WebAssembly**，全部运行在扩展内部，无需额外程序，也不会监听任何本地端口。
 
 ## ✨ 特性
 
 - **慢速 URL 自动识别** — 直连失败或延迟超过阈值（默认 `1200ms`）即视为网络不佳，仅对受影响的域名走代理。
-- **真正覆盖页面子资源** — 通过 `chrome.webRequest` 观察页面加载的脚本、样式、图片、字体、XHR/fetch、iframe 等 URL，坏的不只是主域名。
+- **当前页面 Host 路由** — 仅收集活动页面发起请求的 host，并为已发现 host 强制使用上游代理；其他页面的 host 不加入当前路由集。
 - **Rust / WASM 核心** — 上游解析、探测判定、PAC 生成全部由 `wasm-core` 完成，扩展只负责调用浏览器 API。
 - **灵活的路由规则** — 支持自动、手动直连、手动走代理；手动规则优先于自动判定。
-- **HTTP 与 SOCKS5 上游** — 默认端口分别为 `7891` / `7892`，省略端口自动补齐，支持 URL 内置认证。
+- **HTTP 与 SOCKS5 上游** — 端口从 mihomo API 配置中读取，或手动填写完整地址；支持 URL 内置认证。
 - **mihomo 模式** — 通过 mihomo（Clash Meta）API 自动测速并切换最快节点；提升不足 15% 时不切换，避免抖动。
 - **清爽的中文弹窗** — 深色 / 浅色自适应，卡片可折叠并持久化折叠状态，当前页面默认展开。
 
@@ -32,7 +32,7 @@
 ```text
 访问网页
    │
-   ├─ 记录主页面 + 页面子资源 URL
+   ├─ 获取当前页面 URL，并观察该页发出的请求 host
    │
    ▼
 直连探测 (HEAD)
@@ -56,10 +56,10 @@
 1. **直连探测**：后台临时将 `chrome.proxy` 设为 `DIRECT`（停用扩展时不会改动代理设置），用 `fetch(HEAD)` 测量直连耗时。
 2. **mihomo 节点优化**：开启 mihomo 模式且直连不佳时，经 mihomo API 测速并切换到最快节点。
 3. **上游探测**：仅在直连不佳且配置了上游代理时，临时将浏览器代理设为该上游，再次测量延迟；测完立即恢复 PAC。
-4. **路由**：手动规则优先级最高；自动模式下，判定为不佳且上游可用的域名走上游代理（`PROXY host:port; DIRECT` 或 `SOCKS5 host:port; DIRECT`），其余域名及 `localhost` / `.local` 直连。
-5. **持久化**：配置、规则和最近探测结果保存在 `chrome.storage.local`（键 `netproxy_state`），后台按 `probe_interval_secs`（默认 `45s`）重新探测近期域名。
+4. **路由**：手动规则优先级最高；当前页面已发现的 host 使用代理优先且不回退直连，慢速探测结果使用带 `DIRECT` 回退的代理规则；`localhost` / `.local` 始终直连。
+5. **持久化**：配置、规则、当前页面 host 集和探测结果保存在 `chrome.storage.local`（键 `netproxy_state`），后台按 `probe_interval_secs`（默认 `45s`）重新检测当前页面。
 
-> 因为 `chrome.proxy` 是全局设置，所有探测会串行执行，并在探测期间短暂切换浏览器代理模式。HTTPS 按 PAC 域名路由，不做中间人解密。
+> `chrome.proxy` 的 PAC 是浏览器全局设置：发现的 host 在其他标签页也会走代理。新 host 是在请求发生时才发现，因此它的首次请求可能直连；页面切换前已经加载完、且此前未被扩展观察到的 host 也不会自动补入。
 
 ## 🚀 快速开始
 
@@ -72,7 +72,7 @@ rustup target add wasm32-unknown-unknown
 ./scripts/build-wasm.sh
 ```
 
-脚本会生成并复制 `extension/wasm/netproxy.wasm`（构建产物不纳入 Git）。修改 `wasm-core/src/lib.rs` 后重新运行即可。
+脚本会生成并复制 `extension/wasm/netproxy.wasm`（构建产物不纳入 Git）。修改 `wasm-core/src/` 中的 Rust 代码后重新运行即可。
 
 ### 2. 加载扩展
 
@@ -81,7 +81,7 @@ rustup target add wasm32-unknown-unknown
 3. 点击 **加载已解压的扩展程序**，选择本项目的 `extension/` 目录。
 4. 点击工具栏的 netproxy 图标开始使用。
 
-> 扩展本身无法充当系统代理，因此需要你本机已有可用的上游代理（如 mihomo / Clash），默认监听 HTTP `127.0.0.1:7891` 与 SOCKS5 `127.0.0.1:7892`。
+> 扩展本身无法充当系统代理，因此需要你本机已有可用的上游代理（如 mihomo / Clash）。上游地址需要包含实际监听端口。
 
 ## 📖 使用指南
 
@@ -93,7 +93,7 @@ rustup target add wasm32-unknown-unknown
 |---|---|
 | **当前页面** | 查看当前页面的直连 / 上游延迟与结论，点击“检测当前页面”，或为该域名设置 **自动 / 走代理 / 直连** 手动规则 |
 | **上游代理与检测** | 配置上游代理、mihomo 模式、慢速阈值与自动路由开关 |
-| **检测到的 URL** | 展示主页面及子资源的探测结果，可一键将其设为走代理或直连 |
+| **当前页面 Host 与检测** | 展示当前页面已观察的 host，可固定为 Netproxy 手动规则或复制 Mihomo `DOMAIN` 规则片段 |
 | **手动规则** | 查看并删除已固定的路由规则 |
 
 顶部开关可一键停用代理（清除扩展的代理设置，恢复浏览器原设置）；图标徽标显示判定为“网络不佳”的域名数量，异常时显示 `!`。
@@ -102,10 +102,10 @@ rustup target add wasm32-unknown-unknown
 
 | 协议 | 默认地址 | 说明 |
 |---|---|---|
-| HTTP | `http://127.0.0.1:7891` | 省略端口时自动补 `7891` |
-| SOCKS5 | `socks5://127.0.0.1:7892` | 支持 `socks5://` / `socks5h://`，省略端口时自动补 `7892` |
+| HTTP | `http://127.0.0.1:<端口>` | 必须填写实际监听端口 |
+| SOCKS5 | `socks5://127.0.0.1:<端口>` | 支持 `socks5://` / `socks5h://`，必须填写实际监听端口 |
 
-在弹窗中点击 `HTTP · 127.0.0.1:7891` 或 `SOCKS5 · 127.0.0.1:7892` 预设即可快速切换；留空表示不使用上游代理。认证信息可直接写在 URL 中：`http://user:pass@127.0.0.1:7891`。
+启用 mihomo 模式并成功检测连接后，弹窗会从 `/configs` 获取实际 HTTP / SOCKS5 监听端口，点击对应按钮即可填入上游地址；留空表示不使用上游代理。认证信息可直接写在 URL 中：`http://user:pass@127.0.0.1:<端口>`。
 
 ### mihomo 模式
 
@@ -132,13 +132,11 @@ rustup target add wasm32-unknown-unknown
 
 | 配置项 | 默认值 | 说明 |
 |---|---|---|
-| `upstream` | `http://127.0.0.1:7891` | 上游代理地址，支持 HTTP / SOCKS5 |
+| `upstream` | `""` | 上游代理地址，支持 HTTP / SOCKS5，必须包含端口 |
 | `auto_route` | `true` | 是否自动把慢速 URL 切到代理 |
 | `bad_rtt_ms` | `1200` | 直连慢速阈值（毫秒） |
 | `probe_timeout_ms` | `5000` | 单次探测超时（毫秒） |
 | `probe_interval_secs` | `45` | 后台重新探测间隔（秒） |
-| `probe_recent_secs` | `600` | 近期访问域名的探测时间窗口（秒） |
-| `max_probe_hosts` | `40` | 最多跟踪的探测主机数 |
 | `mihomo_enabled` | `false` | 是否启用 mihomo 模式 |
 | `mihomo_api` | `http://127.0.0.1:9090` | mihomo API 地址 |
 | `mihomo_secret` | `""` | mihomo API Secret |
@@ -150,13 +148,23 @@ rustup target add wasm32-unknown-unknown
 netproxy/
 ├── wasm-core/                  Rust 核心
 │   ├── Cargo.toml
-│   └── src/lib.rs              探测判定、mihomo API 解析与节点选择、PAC 生成
+│   └── src/
+│       ├── lib.rs              WASM ABI 与模块入口
+│       ├── rules.rs            域名规则匹配与维护
+│       ├── probe.rs            探测结果判定
+│       ├── pac.rs              PAC 生成
+│       ├── upstream.rs         上游代理 URL 解析
+│       ├── mihomo_api.rs       mihomo API 地址解析
+│       ├── mihomo_nodes.rs     mihomo 节点选择
+│       └── mihomo_rules.rs     mihomo 规则匹配
 ├── extension/                  Chrome Manifest V3 扩展
 │   ├── manifest.json
-│   ├── background.js           Service Worker：探测、chrome.proxy、标签页与子资源监听
+│   ├── background.js           Service Worker 入口与状态存储
+│   ├── background/             按 mihomo API/规则、代理、探测和生命周期拆分的后台模块
 │   ├── wasm-bridge.js          加载 WASM 并通过 JSON 调用 Rust 导出函数
 │   ├── wasm/netproxy.wasm      构建产物（已忽略，由 build-wasm.sh 生成）
 │   ├── popup.html / popup.js / popup.css
+│   ├── popup/                  弹窗共享、视图、当前页 Host、mihomo 与折叠模块
 │   └── icons/
 ├── scripts/build-wasm.sh       构建 WASM 并复制到 extension/wasm/
 └── tests/
@@ -171,7 +179,7 @@ Rust 导出函数（通过 JSON 字符串通信）：
 ## 🧪 测试
 
 ```bash
-# Rust 单元测试（宿主目标，18 个用例）
+# Rust 单元测试（宿主目标）
 cargo test --manifest-path wasm-core/Cargo.toml
 
 # 通过扩展同款 JS 桥接加载真实 WASM，测试导出函数与生成的 PAC
@@ -186,9 +194,9 @@ node tests/extension_e2e_test.mjs
 
 ## 📌 说明与限制
 
-- **权限说明**：扩展声明了 `<all_urls>` 主机权限以及 `webRequest` / `webRequestAuthProvider`，用于观察子资源 URL、探测任意目标延迟和响应代理认证。所有核心逻辑均在本地 WASM 中运行，不会向外部服务上传数据。
+- **权限说明**：扩展声明了 `<all_urls>` 主机权限以及 `webRequest` / `webRequestAuthProvider`，用于观察当前页面请求 host 和响应代理认证。所有核心逻辑均在本地 WASM 中运行，不会向外部服务上传数据。
 - **首次访问**：首次访问某个慢站点时若尚无探测结果，本次导航会按 PAC 直连；探测完成后后续请求才会切到上游代理。也可在弹窗中手动点击“检测当前页面”。
 - **探测方式**：使用 HTTP `HEAD`；部分站点对 `HEAD` 返回 405 / 403 仍视为可达，仅用于衡量延迟和连通性。
 - **回退行为**：上游代理不可用时，自动模式回退直连；手动“走代理”规则在上游失败时由 Chrome 回退直连（PAC 为 `PROXY ...; DIRECT`）。
-- **并发与频率**：自动发现子资源主机的探测有频率限制和并发队列上限（最多 24 个待处理），避免页面资源过多时阻塞。
+- **检测与路由范围**：自动测速只检测当前活动页面 URL；该页面请求过的 host 会被记录并强制走代理。每页最多记录 500 个 host；新 host 的首次请求无法保证已走代理。PAC 按 host 全局生效，因此其他标签页访问相同 host 时也会走代理。
 - **本地存储与安全**：带认证信息的代理 URL 与 mihomo API Secret 会以明文保存在本机 Chrome 扩展存储中，请仅在个人设备使用。若把 mihomo API 暴露在局域网地址并设置了 `secret`，请确保只信任本机 / 局域网环境。

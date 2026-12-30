@@ -98,13 +98,13 @@
         <div class="card-body">
         <div class="field">
           <label for="upstreamInput">上游代理地址</label>
-          <input id="upstreamInput" type="text" placeholder="http://127.0.0.1:7891 或 socks5://127.0.0.1:7892" autocomplete="off" spellcheck="false">
+          <input id="upstreamInput" type="text" placeholder="http://127.0.0.1:端口 或 socks5://127.0.0.1:端口" autocomplete="off" spellcheck="false">
           <div class="preset-row">
-            <button id="presetHttp" class="chip" type="button">HTTP · 127.0.0.1:7891</button>
-            <button id="presetSocks" class="chip" type="button">SOCKS5 · 127.0.0.1:7892</button>
+            <button id="presetHttp" class="chip" type="button">HTTP · mihomo 配置不可用</button>
+            <button id="presetSocks" class="chip" type="button">SOCKS5 · mihomo 配置不可用</button>
             <button id="presetMihomo" class="chip" type="button">mihomo · API 9090</button>
           </div>
-          <div class="field-hint">默认：HTTP 端口 <b>7891</b>，SOCKS5 端口 <b>7892</b>；省略端口时自动补齐。留空表示不使用上游代理。</div>
+          <div class="field-hint">上游地址必须包含端口。启用 mihomo 模式并检测连接后，可使用 API 返回的 HTTP / SOCKS5 监听地址；留空表示不使用上游代理。</div>
         </div>
 
         <div class="mihomo-box" id="mihomoBox">
@@ -167,14 +167,16 @@
 
       <section class="card" id="probesCard">
         <div class="card-head collapsible-head">
-          <span class="label">检测到的 URL</span>
+          <span class="label">当前页面 Host 与检测</span>
           <div class="head-actions">
             <span id="probeCount" class="count">0</span>
-            <button id="refreshBtn" class="btn btn-ghost" type="button">重新检测</button>
-            <button class="collapse-toggle" type="button" aria-label="收起或展开检测到的 URL" aria-expanded="true" title="收起 / 展开"><svg viewBox="0 0 16 16" width="12" height="12" aria-hidden="true"><path d="M4 6l4 4 4-4" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
+            <button id="refreshBtn" class="btn btn-ghost" type="button">重新检测当前页面</button>
+            <button class="collapse-toggle" type="button" aria-label="收起或展开当前页面检测" aria-expanded="true" title="收起 / 展开"><svg viewBox="0 0 16 16" width="12" height="12" aria-hidden="true"><path d="M4 6l4 4 4-4" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
           </div>
         </div>
         <div class="card-body">
+        <div id="pageHostsSummary" class="field-hint">当前页面观察到的 Host 会进入临时代理路由；首次请求可能直连。</div>
+        <div id="pageHostList" class="list"></div>
         <div id="probeList" class="list"></div>
         </div>
       </section>
@@ -201,6 +203,11 @@
     <div id="toast" class="toast" role="status"></div>
   </div>
   <script src="wasm-bridge.js"></script>
+  <script src="popup/shared.js"></script>
+  <script src="popup/mihomo.js"></script>
+  <script src="popup/page-hosts.js"></script>
+  <script src="popup/render.js"></script>
+  <script src="popup/collapse.js"></script>
   <script src="popup.js"></script>
 </body>
 </html>

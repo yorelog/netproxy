@@ -125,7 +125,7 @@ const directServer = http.createServer((req, res) => {
   }, delay);
 });
 
-// Mock HTTP proxy. Default HTTP upstream port is 7891.
+// Mock HTTP proxy.
 const proxyServer = http.createServer((req, res) => {
   proxyHits.push({ method: req.method, url: req.url });
   res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
@@ -149,6 +149,8 @@ const mihomo = {
   mode: 'global',
   version: 'v1.19.31',
   secret: 's3cr3t',
+  httpPort: null,
+  socksPort: null,
   delays: { 'slow-node': 850, 'fast-node': 30, DIRECT: 1, REJECT: 1 },
 };
 const mihomoServer = http.createServer((req, res) => {
@@ -172,7 +174,11 @@ const mihomoServer = http.createServer((req, res) => {
       return;
     }
     if (req.method === 'GET' && parsed.pathname === '/configs') {
-      json(200, { mode: mihomo.mode, port: 7891, 'socks-port': 7892, 'mixed-port': 7890 });
+      json(200, {
+        mode: mihomo.mode,
+        port: mihomo.httpPort,
+        'socks-port': mihomo.socksPort,
+      });
       return;
     }
     if (req.method === 'GET' && parsed.pathname === '/proxies') {
@@ -348,14 +354,15 @@ async function waitFor(fn, { timeout = 8000, interval = 100, label = 'condition'
 
 try {
   directPort = await listen(directServer);
-  // Port 7891 may be occupied by the user's real proxy (e.g. mihomo); the
-  // mocks use ephemeral ports and the test configures them explicitly.
+  // The mocks use ephemeral ports and the test configures them explicitly.
   const proxyPort = await listen(proxyServer);
   const socksPort = await new Promise((resolve, reject) => {
     socksServer.once('error', reject);
     socksServer.listen(0, '127.0.0.1', () => resolve(socksServer.address().port));
   });
   const mihomoPort = await listen(mihomoServer);
+  mihomo.httpPort = proxyPort;
+  mihomo.socksPort = socksPort;
   console.log(
     `mock direct on ${directPort}, mock proxy on ${proxyPort}, mock socks5 on ${socksPort}, mock mihomo api on ${mihomoPort}`
   );
@@ -390,7 +397,7 @@ try {
   await waitFor(async () => (await extPage.locator('#daemonText').textContent()) === 'WASM 就绪', {
     label: 'WASM ready pill',
   });
-  assert.equal(await extPage.locator('#upstreamInput').inputValue(), 'http://127.0.0.1:7891');
+  assert.equal(await extPage.locator('#upstreamInput').inputValue(), '');
   const footer = await extPage.locator('#addrText').textContent();
   assert.match(footer, /WASM 0\.4\.0/);
   console.log('popup loaded, defaults:', await extPage.locator('#upstreamInput').inputValue(), footer);
@@ -428,28 +435,11 @@ try {
   assert.doesNotMatch(await extPage.locator('#configCard').getAttribute('class'), /collapsed/);
   console.log('card collapse/expand + defaults + persistence ok');
 
-  // SOCKS5 default port 7892 (omitted port gets normalized by Rust/WASM).
+  // An upstream URL without a port is rejected instead of guessing one.
   await extPage.locator('#upstreamInput').fill('socks5://127.0.0.1');
   await extPage.locator('#saveConfigBtn').click();
-  await waitFor(async () => (await extPage.locator('#upstreamInput').inputValue()) === 'socks5://127.0.0.1:7892', {
-    label: 'socks5 default port normalized',
-  });
-  const storedSocks = await extPage.evaluate(async () => {
-    const all = await chrome.storage.local.get('netproxy_state');
-    return all.netproxy_state.config.upstream;
-  });
-  assert.equal(storedSocks, 'socks5://127.0.0.1:7892');
-  console.log('socks5 default normalized to', storedSocks);
-
-  // Preset buttons switch back to HTTP 7891.
-  await extPage.locator('#presetHttp').click();
-  assert.equal(await extPage.locator('#upstreamInput').inputValue(), 'http://127.0.0.1:7891');
-  await extPage.locator('#saveConfigBtn').click();
-  await waitFor(async () => (await extPage.locator('#upstreamInput').inputValue()) === 'http://127.0.0.1:7891', {
-    label: 'http preset saved',
-  });
-  await waitFor(async () => (await extPage.locator('#configMsg').textContent()) === '已保存', {
-    label: 'config saved message',
+  await waitFor(async () => (await extPage.locator('#toast').textContent()).includes('必须包含端口'), {
+    label: 'missing upstream port rejected',
   });
 
   // Point upstream at the local mock proxy for deterministic routing checks.
@@ -460,11 +450,9 @@ try {
     label: 'mock upstream saved',
   });
 
-  // Enable mihomo mode with the mock external-controller API (default port 9090
-  // is used when omitted; test port is explicit and scheme-less to exercise
-  // Rust/WASM normalization).
+  // Enable mihomo mode with the mock external-controller API.
   assert.equal(await extPage.locator('#mihomoState').textContent(), '未启用');
-  // The preset enables mihomo mode and fills the default 9090 API address.
+  // The preset enables mihomo mode and fills the API address.
   await extPage.locator('#presetMihomo').click();
   assert.equal(await extPage.locator('#mihomoToggle').isChecked(), true);
   assert.equal(await extPage.locator('#mihomoApiInput').inputValue(), 'http://127.0.0.1:9090');
@@ -485,6 +473,11 @@ try {
   assert.match(mihomoStatusText, /分组 GLOBAL/);
   assert.match(mihomoStatusText, /当前节点 slow-node/);
   assert.equal(await extPage.locator('#mihomoState').textContent(), '已连接');
+  await extPage.locator('#presetHttp').click();
+  assert.equal(await extPage.locator('#upstreamInput').inputValue(), `http://127.0.0.1:${proxyPort}`);
+  await extPage.locator('#presetSocks').click();
+  assert.equal(await extPage.locator('#upstreamInput').inputValue(), `socks5://127.0.0.1:${socksPort}`);
+  await extPage.locator('#upstreamInput').fill(mockUpstream);
   const mihomoGroupOptions = await extPage.locator('#mihomoGroupSelect option').allTextContents();
   assert.ok(mihomoGroupOptions.includes('GLOBAL'), `group options: ${mihomoGroupOptions}`);
   assert.ok(mihomoGroupOptions.includes('节点选择'), `group options: ${mihomoGroupOptions}`);
@@ -507,6 +500,8 @@ try {
   assert.equal(mihomoRefreshRes.mihomo.ok, true);
   assert.equal(mihomoRefreshRes.mihomo.group, 'GLOBAL');
   assert.equal(mihomoRefreshRes.mihomo.node, 'slow-node');
+  assert.equal(mihomoRefreshRes.mihomo.http_port, proxyPort);
+  assert.equal(mihomoRefreshRes.mihomo.socks_port, socksPort);
   console.log('mihomo status:', mihomoStatusText);
 
   // Test mihomo /rules via the popup: an ad domain resolves through the ad
@@ -594,7 +589,7 @@ try {
     `proxy did not see HEAD probe: ${JSON.stringify(proxyHits)}`
   );
 
-  // PAC now routes slow.test through HTTP 127.0.0.1:7891.
+  // PAC uses the explicitly configured upstream listener port.
   const settings = await getProxySettings(extPage);
   assert.equal(settings.value.mode, 'pac_script');
   const pac = settings.value.pacScript.data;
@@ -677,56 +672,66 @@ try {
   console.log('fast navigation:', fastBody);
   await navFast.close();
 
-  // Detect URLs loaded by a page itself (script + image subresources on
-  // different hosts), not just the main page host.
+  // Current-page resource hosts are tracked and routed through the upstream.
   const pageUrl = `http://page.test:${directPort}/page`;
   const navSubPage = await context.newPage();
   await navSubPage.goto(pageUrl, { waitUntil: 'domcontentloaded' });
-  const subState = await waitFor(async () => {
+  const pageState = await waitFor(async () => {
     const st = await rpc(extPage, { type: 'get-state' });
-    const byHost = new Map((st.probes || []).map((p) => [p.host, p]));
-    const resProbe = byHost.get('res.test');
-    const slowResProbe = byHost.get('slowres.test');
-    if (!resProbe || !slowResProbe || !slowResProbe.proxy) return null;
-    return { resProbe, slowResProbe };
-  }, { timeout: 20000, interval: 300, label: 'subresource probes' });
-  assert.equal(subState.resProbe.poor, false);
-  assert.equal(subState.resProbe.recommended, 'direct');
-  assert.equal(subState.slowResProbe.poor, true);
-  assert.equal(subState.slowResProbe.recommended, 'proxy');
-  assert.equal(subState.slowResProbe.proxy.ok, true);
-  assert.ok(
-    proxyHits.some((h) => h.method === 'HEAD' && String(h.url).includes('slowres.test')),
-    'proxy did not probe slowres subresource'
+    const hosts = st.page_hosts || [];
+    if (!hosts.includes('page.test') || !hosts.includes('res.test') || !hosts.includes('slowres.test')) {
+      return null;
+    }
+    return st;
+  }, { timeout: 20000, interval: 300, label: 'current-page resource hosts' });
+  assert.ok(pageState.page_hosts.includes('page.test'));
+  assert.ok(pageState.page_hosts.includes('res.test'));
+  assert.ok(pageState.page_hosts.includes('slowres.test'));
+
+  // Popup exposes each discovered host and a persistent Netproxy rule action.
+  await extPage.locator('#probesCard .collapse-toggle').click();
+  await waitFor(async () => (await extPage.locator('#pageHostList').textContent()).includes('slowres.test'), {
+    timeout: 6000,
+    interval: 200,
+    label: 'current-page host list',
+  });
+  const slowHostRow = extPage.locator('#pageHostList .page-host-row').filter({ hasText: 'slowres.test' });
+  assert.equal(await slowHostRow.getByRole('button', { name: '复制 Mihomo 规则' }).isDisabled(), false);
+  await extPage.evaluate(() => {
+    Object.defineProperty(navigator, 'clipboard', {
+      configurable: true,
+      value: { writeText: async (text) => { window.__copiedRule = text; } },
+    });
+  });
+  await slowHostRow.getByRole('button', { name: '复制 Mihomo 规则' }).click();
+  await waitFor(async () => (await extPage.locator('#toast').textContent()).includes('已复制'), {
+    label: 'mihomo host rule copied',
+  });
+  assert.equal(
+    await extPage.evaluate(() => window.__copiedRule),
+    '- "DOMAIN,slowres.test,GLOBAL"'
   );
-  const pacSub = (await getProxySettings(extPage)).value.pacScript.data;
-  assert.match(pacSub, /"slowres\.test"/);
-  assert.ok(!pacSub.includes('"res.test"'));
-
-  // Popup "检测到的 URL" list shows the subresource hosts too.
-  await extPage.locator('#probesCard .collapse-toggle').click();
+  // After discovery, another request uses the temporary current-page route.
+  const repeatedResourceUrl = `http://slowres.test:${directPort}/slow-asset.svg?again=${Date.now()}`;
+  await navSubPage.evaluate((url) => {
+    const image = new Image();
+    image.src = url;
+    document.body.appendChild(image);
+  }, repeatedResourceUrl);
+  await waitFor(
+    async () => proxyHits.some((hit) => String(hit.url).includes('slowres.test') && String(hit.url).includes('again=')),
+    { label: 'current page host routed through proxy' }
+  );
+  await slowHostRow.getByRole('button', { name: '固定走代理' }).click();
   await waitFor(async () => {
-    const text = await extPage.locator('#probeList').textContent();
-    return (
-      text.includes('slowres.test') &&
-      text.includes('res.test') &&
-      text.includes('mihomo: fast-node (已切换)') &&
-      text.includes('mihomo 规则: #5 Match → 🐟 漏网之鱼 → fast-node')
-    );
-  }, { timeout: 6000, interval: 200, label: 'popup subresource list' });
+    const st = await rpc(extPage, { type: 'get-state' });
+    return (st.rules || []).some((r) => r.pattern === 'slowres.test' && r.action === 'proxy');
+  }, { label: 'host manual proxy rule' });
   await extPage.locator('#probesCard .collapse-toggle').click();
-  console.log('subresource detection:', JSON.stringify({
-    fast: subState.resProbe.direct.rtt_ms,
-    slow: subState.slowResProbe.direct.rtt_ms,
-    slowProxy: subState.slowResProbe.proxy.rtt_ms,
+  console.log('current-page host routing:', JSON.stringify({
+    hosts: pageState.page_hosts,
+    truncated: pageState.page_hosts_truncated,
   }));
-
-  // Navigation to the poor subresource host is routed through the proxy.
-  const navSlowRes = await context.newPage();
-  await navSlowRes.goto(`http://slowres.test:${directPort}/slow-asset.svg`, { waitUntil: 'domcontentloaded' });
-  const slowResBody = await navSlowRes.locator('body').textContent();
-  assert.match(slowResBody, /PROXIED/, `subresource host navigation not proxied: ${slowResBody}`);
-  await navSlowRes.close();
   await navSubPage.close();
 
   // Manual proxy rule for a fast host routes it through the proxy.

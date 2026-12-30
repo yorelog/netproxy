@@ -3,7 +3,7 @@
   "name": "netproxy",
   "short_name": "netproxy",
   "version": "0.4.0",
-  "description": "检测访问缓慢的 URL，并通过 Rust/WASM 智能路由到上游代理（HTTP 默认 7891，SOCKS5 默认 7892；支持 mihomo API 自动选节点）。",
+  "description": "检测当前页面 URL，并通过 Rust/WASM 智能路由到上游代理；支持 mihomo API 自动选节点。",
   "permissions": ["proxy", "storage", "tabs", "alarms", "webRequest", "webRequestAuthProvider"],
   "host_permissions": ["<all_urls>"],
   "content_security_policy": {
