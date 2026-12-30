@@ -136,6 +136,16 @@
           </div>
           <div class="field-hint">API 默认端口 <b>9090</b>。直连不佳时经 mihomo API 测速并切换到最快节点（提升不足 15% 时不切换），再通过上方的上游代理访问。也可写成 <code>http://:secret@127.0.0.1:9090</code>。</div>
           <div class="mihomo-status" id="mihomoStatusText">—</div>
+          <div class="mihomo-rule-box">
+            <div class="field-row mihomo-row">
+              <div class="field mihomo-rule-field">
+                <label for="mihomoRuleInput">测试 URL 命中的规则 / 广告规则</label>
+                <input id="mihomoRuleInput" type="text" placeholder="https://example.com/path" autocomplete="off" spellcheck="false">
+              </div>
+              <button id="mihomoRuleBtn" class="btn btn-ghost" type="button">测试规则</button>
+            </div>
+            <div class="mihomo-rule-result" id="mihomoRuleResult">—</div>
+          </div>
         </div>
 
         <div class="field-row">

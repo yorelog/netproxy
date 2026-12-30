@@ -19,6 +19,11 @@ const ui = {
   autoRouteDirty: false,
   mihomoDirty: false,
   mihomoRefreshing: false,
+  mihomoRuleTesting: false,
+  mihomoRuleDirty: false,
+  mihomoRuleAutoUrl: '',
+  mihomoRuleResult: null,
+  mihomoRuleError: '',
   onlineError: '',
   toastTimer: null,
   busy: false,
@@ -177,6 +182,7 @@ function renderAll() {
   renderCurrentPage();
   renderConfig();
   renderMihomoStatus();
+  renderMihomoRule();
   renderProbes();
   renderRules();
   renderFooter();
@@ -443,6 +449,70 @@ function renderMihomoStatus() {
   text.textContent = '正在连接 mihomo API…';
 }
 
+function syncMihomoRuleInput() {
+  const input = $('mihomoRuleInput');
+  if (!input) return;
+  if (document.activeElement === input || ui.mihomoRuleDirty) return;
+  const tabUrl = ui.tabUrl && /^https?:\/\//i.test(ui.tabUrl) ? ui.tabUrl : '';
+  if (!tabUrl) return;
+  if (!input.value || input.value === ui.mihomoRuleAutoUrl) {
+    if (input.value !== tabUrl) input.value = tabUrl;
+    ui.mihomoRuleAutoUrl = tabUrl;
+  }
+}
+
+function renderMihomoRule() {
+  syncMihomoRuleInput();
+  const btn = $('mihomoRuleBtn');
+  const box = $('mihomoRuleResult');
+  if (!btn || !box) return;
+  const enabled = !!(ui.data && ui.data.config && ui.data.config.mihomo_enabled === true);
+  btn.disabled = !ui.online || !enabled || ui.mihomoDirty || ui.mihomoRuleTesting;
+  btn.textContent = ui.mihomoRuleTesting ? '测试中…' : '测试规则';
+
+  if (ui.mihomoRuleTesting) {
+    box.className = 'mihomo-rule-result';
+    box.textContent = '正在通过 mihomo API 测试规则…';
+    return;
+  }
+  if (ui.mihomoRuleError) {
+    box.className = 'mihomo-rule-result error';
+    box.textContent = `规则测试失败：${ui.mihomoRuleError}`;
+    return;
+  }
+  const res = ui.mihomoRuleResult;
+  if (!res) {
+    box.className = 'mihomo-rule-result';
+    box.textContent = enabled
+      ? '输入 URL 后点击“测试规则”，查看命中的 mihomo 规则与广告规则。'
+      : '—';
+    return;
+  }
+  if (!res.matched) {
+    box.className = 'mihomo-rule-result';
+    box.textContent = `未命中可判定的 mihomo 规则（共 ${res.rules_count} 条，跳过 ${res.skipped} 条 IP/进程等规则）`;
+    return;
+  }
+  const m = res.matched;
+  box.textContent = '';
+  box.className = 'mihomo-rule-result matched' + (m.ad ? ' ad' : '');
+  box.appendChild(
+    el(
+      'div',
+      'mihomo-rule-title',
+      `命中规则 #${m.index} · ${m.type}${m.payload ? ` ${m.payload}` : ''}`
+    )
+  );
+  const chain = (m.chain && m.chain.length ? m.chain : [m.target || m.action]).join(' → ');
+  box.appendChild(el('div', 'mihomo-rule-chain', chain));
+  const tags = el('div', 'mihomo-rule-tags');
+  tags.appendChild(
+    el('span', 'tag ' + (m.ad ? 'tag-bad' : 'tag-muted'), m.ad ? '广告规则 · 已拦截' : `最终动作 ${m.action || '—'}`)
+  );
+  tags.appendChild(el('span', 'hint', `共 ${res.rules_count} 条规则，跳过 ${res.skipped} 条`));
+  box.appendChild(tags);
+}
+
 function renderProbes() {
   const list = $('probeList');
   list.textContent = '';
@@ -485,6 +555,17 @@ function renderProbes() {
           `mihomo: ${p.mihomo.node}${p.mihomo.switched ? ' (已切换)' : ''} · ${fmtMs(p.mihomo.delay_ms)}`
         )
       );
+    }
+    const matchedRule = p.mihomo_rule && p.mihomo_rule.matched;
+    if (matchedRule) {
+      const chain = (matchedRule.chain && matchedRule.chain.length
+        ? matchedRule.chain
+        : [matchedRule.target || matchedRule.action]
+      ).join(' → ');
+      const ruleText = `${matchedRule.ad ? '广告规则' : 'mihomo 规则'}: #${matchedRule.index} ${matchedRule.type}${matchedRule.payload ? ` ${matchedRule.payload}` : ''} → ${chain}`;
+      const ruleLine = el('div', 'probe-rule' + (matchedRule.ad ? ' ad' : ''), ruleText);
+      ruleLine.title = ruleText;
+      main.appendChild(ruleLine);
     }
     row.appendChild(main);
 
@@ -667,6 +748,8 @@ async function saveConfig() {
     ui.thresholdDirty = false;
     ui.autoRouteDirty = false;
     ui.mihomoDirty = false;
+    ui.mihomoRuleResult = null;
+    ui.mihomoRuleError = '';
     $('configMsg').textContent = '已保存';
     showToast('配置已保存', 'ok');
     renderAll();
@@ -727,6 +810,52 @@ async function refreshMihomo() {
   }
 }
 
+async function testMihomoRule() {
+  if (ui.mihomoRuleTesting) return;
+  if (ui.mihomoDirty) {
+    showToast('请先保存配置，再测试 mihomo 规则', 'error');
+    return;
+  }
+  const enabled = !!(ui.data && ui.data.config && ui.data.config.mihomo_enabled === true);
+  if (!enabled) {
+    showToast('请先开启并保存 mihomo 模式', 'error');
+    return;
+  }
+  const input = $('mihomoRuleInput');
+  let url = input ? input.value.trim() : '';
+  if (!url && ui.tabUrl) {
+    url = ui.tabUrl;
+    if (input) input.value = url;
+  }
+  if (!url) {
+    showToast('请输入要测试的 URL', 'error');
+    return;
+  }
+  ui.mihomoRuleTesting = true;
+  ui.mihomoRuleResult = null;
+  ui.mihomoRuleError = '';
+  renderMihomoRule();
+  try {
+    const res = await rpc('mihomo-test-rule', { url }, 20000);
+    ui.mihomoRuleResult = res && res.result ? res.result : null;
+    const m = ui.mihomoRuleResult && ui.mihomoRuleResult.matched;
+    if (m) {
+      showToast(
+        m.ad ? `命中广告规则：${m.payload || m.target}` : `命中规则 #${m.index}：${m.payload || m.type}`,
+        m.ad ? '' : 'ok'
+      );
+    } else {
+      showToast('未命中可判定的 mihomo 规则');
+    }
+  } catch (err) {
+    ui.mihomoRuleError = err && err.message ? err.message : String(err);
+    showToast(`规则测试失败：${ui.mihomoRuleError}`, 'error');
+  } finally {
+    ui.mihomoRuleTesting = false;
+    renderMihomoRule();
+  }
+}
+
 function sendBadgeRefresh() {
   try {
     chrome.runtime.sendMessage({ type: 'refresh-badge' }).catch(() => {});
@@ -784,17 +913,29 @@ function wireEvents() {
     }
     ui.mihomoDirty = true;
     $('configMsg').textContent = '有未保存的修改';
+    renderMihomoRule();
   });
 
   const markMihomoDirty = () => {
     ui.mihomoDirty = true;
     $('configMsg').textContent = '有未保存的修改';
+    renderMihomoRule();
   };
   $('mihomoToggle').addEventListener('change', markMihomoDirty);
   $('mihomoApiInput').addEventListener('input', markMihomoDirty);
   $('mihomoSecretInput').addEventListener('input', markMihomoDirty);
   $('mihomoGroupSelect').addEventListener('change', markMihomoDirty);
   $('mihomoRefreshBtn').addEventListener('click', refreshMihomo);
+  $('mihomoRuleBtn').addEventListener('click', testMihomoRule);
+  $('mihomoRuleInput').addEventListener('input', () => {
+    ui.mihomoRuleDirty = true;
+  });
+  $('mihomoRuleInput').addEventListener('keydown', (ev) => {
+    if (ev.key === 'Enter') {
+      ev.preventDefault();
+      testMihomoRule();
+    }
+  });
 
   $('routeSeg').addEventListener('click', (ev) => {
     const btn = ev.target.closest('button[data-action]');

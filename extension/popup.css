@@ -767,6 +767,65 @@ select:focus {
   word-break: break-word;
 }
 
+.mihomo-rule-box {
+  margin-top: 9px;
+  padding-top: 9px;
+  border-top: 1px dashed var(--border);
+}
+
+.mihomo-rule-field {
+  flex: 1 1 auto;
+}
+
+.mihomo-rule-result {
+  margin-top: 7px;
+  padding: 7px 9px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--panel-2);
+  font-size: 11px;
+  line-height: 1.5;
+  color: var(--muted);
+  word-break: break-word;
+}
+
+.mihomo-rule-result.matched {
+  color: var(--text);
+}
+
+.mihomo-rule-result.ad {
+  color: var(--bad);
+  border-color: color-mix(in srgb, var(--bad) 34%, var(--border));
+  background: var(--bad-bg);
+}
+
+.mihomo-rule-result.error {
+  color: var(--bad);
+  border-color: color-mix(in srgb, var(--bad) 34%, var(--border));
+  background: var(--bad-bg);
+}
+
+.mihomo-rule-title {
+  font-weight: 650;
+}
+
+.mihomo-rule-chain {
+  color: var(--muted);
+  margin-top: 2px;
+}
+
+.mihomo-rule-result.ad .mihomo-rule-chain {
+  color: inherit;
+}
+
+.mihomo-rule-tags {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex-wrap: wrap;
+  margin-top: 4px;
+}
+
 .field-row {
   display: flex;
   align-items: flex-end;
@@ -879,6 +938,19 @@ select:focus {
   text-overflow: ellipsis;
   white-space: nowrap;
   margin-top: 1px;
+}
+
+.probe-rule {
+  color: var(--muted);
+  font-size: 10px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  margin-top: 1px;
+}
+
+.probe-rule.ad {
+  color: var(--bad);
 }
 
 .probe-rtts {

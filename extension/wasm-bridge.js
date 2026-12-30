@@ -160,6 +160,11 @@
     return callJson('pick_mihomo_node', input || {});
   }
 
+  async function matchMihomoRule(input) {
+    await init();
+    return callJson('match_mihomo_rule', input || {});
+  }
+
   async function version() {
     return init();
   }
@@ -175,6 +180,7 @@
     buildPac,
     parseMihomoApi,
     pickMihomoNode,
+    matchMihomoRule,
     constants: {
       DEFAULT_HTTP_PORT: 7891,
       DEFAULT_SOCKS5_PORT: 7892,

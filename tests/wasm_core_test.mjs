@@ -10,7 +10,7 @@ const NetproxyWasm = require('../extension/wasm-bridge.js');
 const wasmBytes = fs.readFileSync(new URL('../extension/wasm/netproxy.wasm', import.meta.url));
 const version = await NetproxyWasm.init({ bytes: wasmBytes });
 console.log('core:', version);
-assert.match(version, /netproxy 0\.3\.0 \(wasm\)/);
+assert.match(version, /netproxy 0\.4\.0 \(wasm\)/);
 
 // --- upstream parsing & default ports ---
 {
@@ -234,6 +234,56 @@ assert.match(version, /netproxy 0\.3\.0 \(wasm\)/);
   });
   assert.equal(none.ok, false);
   assert.equal(none.switch, false);
+}
+
+// --- mihomo rules config matching (/rules) ---
+{
+  const rules = [
+    { index: 0, type: 'DomainSuffix', payload: 'ad.test', proxy: 'DIRECT', extra: { disabled: true } },
+    { index: 1, type: 'DomainSuffix', payload: 'ad.test', proxy: '🛑 全球拦截' },
+    { index: 2, type: 'DomainKeyword', payload: 'tracking', proxy: 'REJECT' },
+    { index: 3, type: 'IPCIDR', payload: '10.0.0.0/8', proxy: 'DIRECT' },
+    { index: 4, type: 'DomainWildcard', payload: '*.wild.test', proxy: 'DIRECT' },
+    { index: 5, type: 'ProcessName', payload: 'curl', proxy: 'DIRECT' },
+    { index: 6, type: 'Match', payload: '', proxy: '🐟 漏网之鱼' },
+  ];
+
+  const ad = await NetproxyWasm.matchMihomoRule({
+    url: 'https://api.ad.test/banner',
+    rules,
+  });
+  assert.equal(ad.ok, true);
+  assert.equal(ad.host, 'api.ad.test');
+  assert.equal(ad.rules_count, rules.length);
+  assert.equal(ad.matched.index, 1);
+  assert.equal(ad.matched.type, 'DomainSuffix');
+  assert.equal(ad.matched.payload, 'ad.test');
+  assert.equal(ad.matched.target, '🛑 全球拦截');
+
+  const keyword = await NetproxyWasm.matchMihomoRule({
+    url: 'https://my-tracking-host.example/x',
+    rules,
+  });
+  assert.equal(keyword.matched.index, 2);
+  assert.equal(keyword.matched.target, 'REJECT');
+
+  const wildcard = await NetproxyWasm.matchMihomoRule({ host: 'a.wild.test', rules });
+  assert.equal(wildcard.matched.index, 4);
+
+  const ip = await NetproxyWasm.matchMihomoRule({ host: '10.1.2.3', rules });
+  assert.equal(ip.matched.index, 3);
+  assert.equal(ip.skipped, 0);
+
+  const fallback = await NetproxyWasm.matchMihomoRule({ host: 'unknown.example', rules });
+  assert.equal(fallback.matched.index, 6);
+  assert.equal(fallback.skipped, 2);
+
+  const empty = await NetproxyWasm.matchMihomoRule({ host: 'unknown.example', rules: [] });
+  assert.equal(empty.ok, true);
+  assert.equal(empty.matched, null);
+
+  const invalid = await NetproxyWasm.matchMihomoRule({ url: '', host: '', rules: [] });
+  assert.equal(invalid.ok, false);
 }
 
 console.log('wasm_core_test: all passed');

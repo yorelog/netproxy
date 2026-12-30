@@ -191,12 +191,80 @@ const mihomoServer = http.createServer((req, res) => {
           now: mihomo.node,
           alive: true,
         },
+        '🛑 全球拦截': {
+          name: '🛑 全球拦截',
+          type: 'Selector',
+          all: ['REJECT', 'DIRECT'],
+          now: 'REJECT',
+          alive: true,
+        },
+        '🐟 漏网之鱼': {
+          name: '🐟 漏网之鱼',
+          type: 'Selector',
+          all: ['slow-node', 'fast-node', 'DIRECT'],
+          now: mihomo.node,
+          alive: true,
+        },
         'slow-node': { name: 'slow-node', type: 'Shadowsocks', alive: true },
         'fast-node': { name: 'fast-node', type: 'Vmess', alive: true },
         DIRECT: { name: 'DIRECT', type: 'Direct', alive: true },
         REJECT: { name: 'REJECT', type: 'Reject', alive: true },
       };
       json(200, { proxies });
+      return;
+    }
+    if (req.method === 'GET' && parsed.pathname === '/rules') {
+      const rules = [
+        {
+          index: 0,
+          type: 'DomainSuffix',
+          payload: 'ad.test',
+          proxy: 'DIRECT',
+          size: -1,
+          extra: { disabled: true },
+        },
+        {
+          index: 1,
+          type: 'DomainSuffix',
+          payload: 'ad.test',
+          proxy: '🛑 全球拦截',
+          size: -1,
+          extra: { disabled: false },
+        },
+        {
+          index: 2,
+          type: 'DomainSuffix',
+          payload: 'slow.test',
+          proxy: '节点选择',
+          size: -1,
+          extra: { disabled: false },
+        },
+        {
+          index: 3,
+          type: 'DomainKeyword',
+          payload: 'tracking',
+          proxy: 'REJECT',
+          size: -1,
+          extra: { disabled: false },
+        },
+        {
+          index: 4,
+          type: 'IPCIDR',
+          payload: '10.0.0.0/8',
+          proxy: 'DIRECT',
+          size: -1,
+          extra: { disabled: false },
+        },
+        {
+          index: 5,
+          type: 'Match',
+          payload: '',
+          proxy: '🐟 漏网之鱼',
+          size: -1,
+          extra: { disabled: false },
+        },
+      ];
+      json(200, { rules });
       return;
     }
     const groupDelay = parsed.pathname.match(/^\/group\/([^/]+)\/delay$/);
@@ -324,7 +392,7 @@ try {
   });
   assert.equal(await extPage.locator('#upstreamInput').inputValue(), 'http://127.0.0.1:7891');
   const footer = await extPage.locator('#addrText').textContent();
-  assert.match(footer, /WASM 0\.3\.0/);
+  assert.match(footer, /WASM 0\.4\.0/);
   console.log('popup loaded, defaults:', await extPage.locator('#upstreamInput').inputValue(), footer);
 
   // Default state: only the current-page card is expanded; the others are collapsed.
@@ -441,6 +509,48 @@ try {
   assert.equal(mihomoRefreshRes.mihomo.node, 'slow-node');
   console.log('mihomo status:', mihomoStatusText);
 
+  // Test mihomo /rules via the popup: an ad domain resolves through the ad
+  // group to REJECT, a normal domain matches its suffix rule, and a keyword
+  // rule hits REJECT directly. Input without a scheme is normalized.
+  assert.equal(await extPage.locator('#mihomoRuleBtn').isDisabled(), false);
+  await extPage.locator('#mihomoRuleInput').fill('ad.test/banner');
+  await extPage.locator('#mihomoRuleBtn').click();
+  await waitFor(async () => {
+    const text = await extPage.locator('#mihomoRuleResult').textContent();
+    return text.includes('DomainSuffix ad.test') && text.includes('🛑 全球拦截') && text.includes('REJECT');
+  }, { label: 'mihomo ad rule result' });
+  const adRuleText = await extPage.locator('#mihomoRuleResult').textContent();
+  assert.match(adRuleText, /命中规则 #1/);
+  assert.match(adRuleText, /广告规则 · 已拦截/);
+  assert.match(await extPage.locator('#mihomoRuleResult').getAttribute('class'), /ad/);
+  console.log('mihomo ad rule test:', adRuleText);
+
+  const normalRule = await rpc(extPage, {
+    type: 'mihomo-test-rule',
+    url: 'https://slow.test/page',
+  });
+  assert.equal(normalRule.ok, true, normalRule.error);
+  assert.equal(normalRule.result.host, 'slow.test');
+  assert.equal(normalRule.result.matched.index, 2);
+  assert.equal(normalRule.result.matched.payload, 'slow.test');
+  assert.equal(normalRule.result.matched.target, '节点选择');
+  assert.deepEqual(normalRule.result.matched.chain, ['节点选择', 'slow-node']);
+  assert.equal(normalRule.result.matched.action, 'slow-node');
+  assert.equal(normalRule.result.matched.ad, false);
+
+  const keywordRule = await rpc(extPage, {
+    type: 'mihomo-test-rule',
+    url: 'https://sub.tracking.example/x',
+  });
+  assert.equal(keywordRule.ok, true, keywordRule.error);
+  assert.equal(keywordRule.result.matched.type, 'DomainKeyword');
+  assert.equal(keywordRule.result.matched.action, 'REJECT');
+  assert.equal(keywordRule.result.matched.ad, true);
+  console.log('mihomo rule tests:', JSON.stringify({
+    normal: normalRule.result.matched,
+    keyword: keywordRule.result.matched,
+  }));
+
   // Probe a slow URL: direct should be marked poor, upstream proxy good, and
   // mihomo mode should switch GLOBAL from slow-node to fast-node via the API.
   const slowUrl = `http://slow.test:${directPort}/slow`;
@@ -458,6 +568,11 @@ try {
   assert.equal(slowRes.probe.mihomo.node, 'fast-node');
   assert.equal(slowRes.probe.mihomo.switched, true);
   assert.equal(slowRes.probe.mihomo.delay_ms, 30);
+  assert.ok(slowRes.probe.mihomo_rule, 'probe did not include mihomo rule info');
+  assert.equal(slowRes.probe.mihomo_rule.matched.index, 2);
+  assert.equal(slowRes.probe.mihomo_rule.matched.payload, 'slow.test');
+  assert.equal(slowRes.probe.mihomo_rule.matched.ad, false);
+  assert.equal(slowRes.probe.mihomo_rule.matched.action, 'fast-node');
   assert.equal(mihomo.node, 'fast-node');
   assert.equal(mihomo.puts.length, 1);
   assert.equal(mihomo.puts[0].group, 'GLOBAL');
@@ -495,7 +610,8 @@ try {
   console.log('slow navigation:', slowBody);
   await navPage.close();
 
-  // Probe a fast URL: direct good, no proxy probe, no mihomo calls, not in PAC.
+  // Probe a fast URL: direct good, no proxy probe, no mihomo node delay/PUT
+  // (only rule evaluation), and not added to PAC.
   const mihomoRequestsBeforeFast = mihomo.requests.length;
   const fastUrl = `http://fast.test:${directPort}/fast`;
   const fastRes = await rpc(extPage, { type: 'probe', url: fastUrl });
@@ -504,7 +620,13 @@ try {
   assert.equal(fastRes.probe.recommended, 'direct');
   assert.equal(fastRes.probe.proxy, null);
   assert.equal(fastRes.probe.mihomo, null);
-  assert.equal(mihomo.requests.length, mihomoRequestsBeforeFast, 'fast host should not query mihomo');
+  assert.equal(fastRes.probe.mihomo_rule.matched.index, 5);
+  assert.equal(fastRes.probe.mihomo_rule.matched.action, 'fast-node');
+  const fastMihomoRequests = mihomo.requests.slice(mihomoRequestsBeforeFast);
+  assert.ok(
+    !fastMihomoRequests.some((r) => r.method === 'PUT' || r.path.includes('/delay')),
+    `fast host should not trigger mihomo node switching: ${JSON.stringify(fastMihomoRequests)}`
+  );
   console.log('fast probe:', JSON.stringify({ poor: fastRes.probe.poor, direct: fastRes.probe.direct.rtt_ms }));
 
   // Second slow host: current node is already the fastest, so mihomo must keep
@@ -535,6 +657,7 @@ try {
   assert.equal(deniedRes.probe.proxy.ok, true);
   assert.equal(deniedRes.probe.mihomo.ok, false);
   assert.match(deniedRes.probe.mihomo.error, /401/);
+  assert.equal(deniedRes.probe.mihomo_rule, null);
   assert.equal(mihomo.puts.length, 1);
   await extPage.locator('#mihomoSecretInput').fill(mihomo.secret);
   await extPage.locator('#saveConfigBtn').click();
@@ -587,7 +710,8 @@ try {
     return (
       text.includes('slowres.test') &&
       text.includes('res.test') &&
-      text.includes('mihomo: fast-node (已切换)')
+      text.includes('mihomo: fast-node (已切换)') &&
+      text.includes('mihomo 规则: #5 Match → 🐟 漏网之鱼 → fast-node')
     );
   }, { timeout: 6000, interval: 200, label: 'popup subresource list' });
   await extPage.locator('#probesCard .collapse-toggle').click();
@@ -662,6 +786,7 @@ try {
     'GET /version',
     'GET /configs',
     'GET /proxies',
+    'GET /rules',
     'GET /group/GLOBAL/delay',
     'PUT /proxies/GLOBAL',
   ]) {

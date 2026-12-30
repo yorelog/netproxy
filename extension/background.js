@@ -43,6 +43,8 @@ let mihomoStatus = {
 };
 let mihomoStatusPromise = null;
 let mihomoStatusPromiseKey = '';
+let mihomoRulesCache = { key: '', at_ms: 0, rules: [] };
+const MIHOMO_RULES_TTL_MS = 60000;
 
 let saveChain = Promise.resolve();
 let saveDebounceTimer = null;
@@ -480,6 +482,136 @@ async function optimizeMihomoForProbe(url, cfg) {
 }
 
 // ---------------------------------------------------------------------------
+// mihomo rules config testing (/rules + /proxies API)
+// ---------------------------------------------------------------------------
+
+const MIHOMO_BUILTIN_TARGET_RE = /^(DIRECT|REJECT|REJECT-DROP|PASS|COMPATIBLE)$/i;
+const MIHOMO_REJECT_TARGET_RE = /^REJECT/i;
+
+function mihomoConfigKey() {
+  const raw =
+    (state && state.config ? String(state.config.mihomo_api || '').trim() : '') ||
+    DEFAULT_MIHOMO_API;
+  const secret = state && state.config ? String(state.config.mihomo_secret || '') : '';
+  return `${raw}\n${secret}`;
+}
+
+async function getMihomoRules({ force = false } = {}) {
+  const key = mihomoConfigKey();
+  const now = Date.now();
+  if (
+    !force &&
+    mihomoRulesCache.key === key &&
+    now - mihomoRulesCache.at_ms < MIHOMO_RULES_TTL_MS &&
+    mihomoRulesCache.rules.length
+  ) {
+    return mihomoRulesCache;
+  }
+  const resp = await mihomoFetch('/rules', { timeoutMs: 6000 });
+  const rawRules = resp && Array.isArray(resp.rules) ? resp.rules : [];
+  const rules = [];
+  for (const r of rawRules) {
+    if (!r || typeof r.type !== 'string') continue;
+    if (r.extra && r.extra.disabled === true) continue;
+    const entry = {
+      type: r.type,
+      payload: r.payload === undefined || r.payload === null ? '' : String(r.payload),
+      proxy: r.proxy === undefined || r.proxy === null ? '' : String(r.proxy),
+    };
+    if (Number.isFinite(Number(r.index))) entry.index = Number(r.index);
+    rules.push(entry);
+  }
+  mihomoRulesCache = { key, at_ms: now, rules };
+  return mihomoRulesCache;
+}
+
+async function getMihomoProxiesMap() {
+  const resp = await mihomoFetch('/proxies', { timeoutMs: 4000 });
+  return resp && resp.proxies && typeof resp.proxies === 'object' ? resp.proxies : {};
+}
+
+function resolveMihomoTarget(target, proxiesMap) {
+  const chain = [];
+  const seen = new Set();
+  let cur = String(target || '').trim();
+  while (cur && !seen.has(cur) && chain.length < 16) {
+    chain.push(cur);
+    seen.add(cur);
+    if (MIHOMO_BUILTIN_TARGET_RE.test(cur)) break;
+    const proxy = proxiesMap && proxiesMap[cur];
+    if (!proxy) break;
+    const next = typeof proxy.now === 'string' ? proxy.now.trim() : '';
+    if (!next || next === cur || seen.has(next)) break;
+    if (!proxiesMap[next] && !MIHOMO_BUILTIN_TARGET_RE.test(next)) break;
+    cur = next;
+  }
+  const action = chain.length ? chain[chain.length - 1] : '';
+  return {
+    chain,
+    action,
+    ad: MIHOMO_REJECT_TARGET_RE.test(action),
+  };
+}
+
+async function evaluateMihomoUrlRule(rawUrl, { forceRules = false } = {}) {
+  let input = String(rawUrl || '').trim();
+  if (!input) throw new Error('请输入要测试的 URL');
+  if (!/^[a-z][a-z0-9+.-]*:\/\//i.test(input)) input = `https://${input}`;
+  let parsed;
+  try {
+    parsed = new URL(input);
+  } catch (_) {
+    throw new Error('URL 无效');
+  }
+  if (!/^https?:$/.test(parsed.protocol)) throw new Error('仅支持 http/https URL');
+  const host = normalizeHost(parsed.hostname);
+  if (!host) throw new Error('URL 缺少主机名');
+
+  const [rulesCache, proxiesMap] = await Promise.all([
+    getMihomoRules({ force: forceRules }),
+    getMihomoProxiesMap(),
+  ]);
+  const wasm = await NetproxyWasm.matchMihomoRule({
+    url: parsed.href,
+    host,
+    rules: rulesCache.rules,
+  });
+  if (!wasm || !wasm.ok) {
+    throw new Error((wasm && wasm.error) || 'mihomo 规则匹配失败');
+  }
+
+  let matched = null;
+  if (wasm.matched) {
+    const resolved = resolveMihomoTarget(wasm.matched.target, proxiesMap);
+    matched = {
+      index: wasm.matched.index,
+      type: wasm.matched.type,
+      payload: wasm.matched.payload || '',
+      target: wasm.matched.target || '',
+      chain: resolved.chain,
+      action: resolved.action,
+      ad: resolved.ad,
+    };
+  }
+  return {
+    url: parsed.href,
+    host,
+    rules_count: wasm.rules_count || 0,
+    skipped: wasm.skipped || 0,
+    matched,
+  };
+}
+
+function compactMihomoRule(result) {
+  if (!result) return null;
+  return {
+    rules_count: result.rules_count || 0,
+    skipped: result.skipped || 0,
+    matched: result.matched || null,
+  };
+}
+
+// ---------------------------------------------------------------------------
 // Proxy configuration (PAC from WASM)
 // ---------------------------------------------------------------------------
 
@@ -701,25 +833,39 @@ async function doProbe(host, url) {
       const direct = await measureFetch(url, cfg.probe_timeout_ms);
       let proxy = null;
       let mihomo = null;
+      let mihomoRule = null;
       const directGood =
         direct.ok && typeof direct.rtt_ms === 'number' && direct.rtt_ms < cfg.bad_rtt_ms;
 
       // 2) Only when direct is poor: in mihomo mode ask the mihomo API to pick
       //    the fastest node for this URL, then measure through the upstream.
-      if (!directGood) {
-        if (cfg.mihomo_enabled && info) {
-          mihomo = await optimizeMihomoForProbe(url, cfg);
+      if (!directGood && cfg.mihomo_enabled && info) {
+        mihomo = await optimizeMihomoForProbe(url, cfg);
+      }
+
+      // 3) In mihomo mode also evaluate the URL against mihomo's /rules config
+      //    (all domain rules + Match) while the browser proxy is still DIRECT,
+      //    so API calls to the local controller are not routed through itself.
+      if (cfg.mihomo_enabled) {
+        try {
+          const mihomoSt = await ensureMihomoStatus(30000, { force: false });
+          if (mihomoSt && mihomoSt.ok) {
+            mihomoRule = compactMihomoRule(await evaluateMihomoUrlRule(url));
+          }
+        } catch (_) {
+          mihomoRule = null;
         }
-        if (info) {
-          await setProxySetting({
-            mode: 'fixed_servers',
-            rules: {
-              singleProxy: { scheme: info.scheme, host: info.host, port: info.port },
-              bypassList: [],
-            },
-          });
-          proxy = await measureFetch(url, cfg.probe_timeout_ms);
-        }
+      }
+
+      if (!directGood && info) {
+        await setProxySetting({
+          mode: 'fixed_servers',
+          rules: {
+            singleProxy: { scheme: info.scheme, host: info.host, port: info.port },
+            bypassList: [],
+          },
+        });
+        proxy = await measureFetch(url, cfg.probe_timeout_ms);
       }
 
       const cls = await NetproxyWasm.classifyProbe({
@@ -737,6 +883,7 @@ async function doProbe(host, url) {
         direct,
         proxy,
         mihomo,
+        mihomo_rule: mihomoRule,
         poor: !!(cls && cls.poor),
         recommended: (cls && cls.recommended) || 'direct',
         reason: (cls && cls.reason) || '',
@@ -1073,6 +1220,18 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
         return { ok: true, mihomo: publicState().mihomo };
       }
 
+      case 'mihomo-test-rule': {
+        if (!state.config.mihomo_enabled) {
+          throw new Error('请先开启并保存 mihomo 模式');
+        }
+        const status = await ensureMihomoStatus(5000, { force: false });
+        if (!status.ok) {
+          throw new Error(status.error || 'mihomo API 不可用');
+        }
+        const result = await evaluateMihomoUrlRule(msg.url, { forceRules: !!msg.force });
+        return { ok: true, result };
+      }
+
       case 'probe': {
         if (!state.enabled) throw new Error('代理已停用，请先开启');
         const url = String(msg.url || '');
@@ -1170,6 +1329,7 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
         await refreshUpstreamCache();
         await saveState();
         if (mihomoChanged) {
+          mihomoRulesCache = { key: '', at_ms: 0, rules: [] };
           // Don't block saving on an unreachable mihomo API; status is polled
           // by the popup and updated asynchronously.
           ensureMihomoStatus(0, { force: true }).catch(() => {});
