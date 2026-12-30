@@ -1,0 +1,196 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>netproxy</title>
+  <link rel="stylesheet" href="popup.css">
+</head>
+<body>
+  <div id="app">
+    <header class="top">
+      <div class="brand">
+        <div class="logo" aria-hidden="true">
+          <svg viewBox="0 0 64 64" width="34" height="34">
+            <rect width="64" height="64" rx="15" fill="url(#logoGrad)"/>
+            <defs>
+              <linearGradient id="logoGrad" x1="0" y1="0" x2="1" y2="1">
+                <stop offset="0" stop-color="#4f46e5"/>
+                <stop offset="1" stop-color="#06b6d4"/>
+              </linearGradient>
+            </defs>
+            <path d="M16 46 C26 46 26 32 35 32 L47 32" fill="none" stroke="#fff" stroke-width="5" stroke-linecap="round"/>
+            <path d="M40 24 L49 32 L40 40" fill="none" stroke="#fff" stroke-width="5" stroke-linecap="round" stroke-linejoin="round"/>
+            <circle cx="15" cy="46" r="4.5" fill="#fff"/>
+            <path d="M16 18 C26 18 26 32 35 32" fill="none" stroke="#fff" stroke-width="5" stroke-linecap="round" opacity="0.55"/>
+            <circle cx="15" cy="18" r="4.5" fill="#fff" opacity="0.55"/>
+          </svg>
+        </div>
+        <div class="brand-text">
+          <h1>netproxy</h1>
+          <p class="sub">Rust / WebAssembly 智能路由</p>
+        </div>
+      </div>
+      <div class="top-right">
+        <span id="daemonPill" class="pill pill-offline"><span class="dot"></span><span id="daemonText">初始化中</span></span>
+        <label class="switch" title="启用代理（由扩展接管浏览器代理设置）">
+          <input type="checkbox" id="enabledToggle" aria-label="启用代理">
+          <span class="slider"></span>
+        </label>
+      </div>
+    </header>
+
+    <div id="offlineBanner" class="banner hidden">
+      <div class="banner-title">WASM 核心未就绪</div>
+      <div class="banner-body" id="offlineDetail">无法初始化 Rust/WASM 核心，请重新加载扩展。</div>
+      <div class="banner-sub">Rust 逻辑全部运行在扩展内置的 <b>netproxy.wasm</b> 中，无需额外守护进程。</div>
+    </div>
+
+    <main>
+      <section class="card current-card" id="currentCard">
+        <div class="card-head collapsible-head">
+          <span class="label">当前页面</span>
+          <div class="head-right">
+            <span id="routeBadge" class="tag tag-muted">—</span>
+            <button class="collapse-toggle" type="button" aria-label="收起或展开当前页面" aria-expanded="true" title="收起 / 展开"><svg viewBox="0 0 16 16" width="12" height="12" aria-hidden="true"><path d="M4 6l4 4 4-4" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
+          </div>
+        </div>
+        <div class="card-body">
+        <div class="host-row">
+          <div class="host" id="tabHost">—</div>
+          <div class="path" id="tabPath"></div>
+        </div>
+
+        <div class="metrics">
+          <div class="metric" id="directMetric">
+            <span class="m-label">直连</span>
+            <span class="m-value" id="directRtt">—</span>
+            <span class="m-sub" id="directSub">未检测</span>
+          </div>
+          <div class="metric" id="proxyMetric">
+            <span class="m-label">上游代理</span>
+            <span class="m-value" id="proxyRtt">—</span>
+            <span class="m-sub" id="proxySub">未配置</span>
+          </div>
+        </div>
+
+        <div class="verdict" id="verdict">打开网页后点击“检测当前页面”</div>
+
+        <div class="actions">
+          <button id="probeBtn" class="btn btn-primary" type="button">检测当前页面</button>
+          <div class="segmented" id="routeSeg" role="group" aria-label="当前站点路由">
+            <button type="button" data-action="auto" class="seg active">自动</button>
+            <button type="button" data-action="proxy" class="seg">走代理</button>
+            <button type="button" data-action="direct" class="seg">直连</button>
+          </div>
+        </div>
+        </div>
+      </section>
+
+      <section class="card" id="configCard">
+        <div class="card-head collapsible-head">
+          <span class="label">上游代理与检测</span>
+          <div class="head-right">
+            <span class="hint">http:// 或 socks5://</span>
+            <button class="collapse-toggle" type="button" aria-label="收起或展开上游代理与检测" aria-expanded="true" title="收起 / 展开"><svg viewBox="0 0 16 16" width="12" height="12" aria-hidden="true"><path d="M4 6l4 4 4-4" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
+          </div>
+        </div>
+        <div class="card-body">
+        <div class="field">
+          <label for="upstreamInput">上游代理地址</label>
+          <input id="upstreamInput" type="text" placeholder="http://127.0.0.1:7891 或 socks5://127.0.0.1:7892" autocomplete="off" spellcheck="false">
+          <div class="preset-row">
+            <button id="presetHttp" class="chip" type="button">HTTP · 127.0.0.1:7891</button>
+            <button id="presetSocks" class="chip" type="button">SOCKS5 · 127.0.0.1:7892</button>
+            <button id="presetMihomo" class="chip" type="button">mihomo · API 9090</button>
+          </div>
+          <div class="field-hint">默认：HTTP 端口 <b>7891</b>，SOCKS5 端口 <b>7892</b>；省略端口时自动补齐。留空表示不使用上游代理。</div>
+        </div>
+
+        <div class="mihomo-box" id="mihomoBox">
+          <div class="mihomo-head">
+            <label class="check mihomo-check">
+              <input type="checkbox" id="mihomoToggle">
+              <span>mihomo 模式（API 自动选最快节点）</span>
+            </label>
+            <span id="mihomoState" class="mihomo-state">未启用</span>
+          </div>
+          <div class="field-row mihomo-row">
+            <div class="field mihomo-api-field">
+              <label for="mihomoApiInput">mihomo API 地址</label>
+              <input id="mihomoApiInput" type="text" placeholder="http://127.0.0.1:9090" autocomplete="off" spellcheck="false">
+            </div>
+            <div class="field mihomo-secret-field">
+              <label for="mihomoSecretInput">API Secret（可选）</label>
+              <input id="mihomoSecretInput" type="password" placeholder="无需认证可留空" autocomplete="off" spellcheck="false">
+            </div>
+          </div>
+          <div class="field-row mihomo-row">
+            <div class="field mihomo-group-field">
+              <label for="mihomoGroupSelect">切换分组</label>
+              <select id="mihomoGroupSelect">
+                <option value="">自动选择分组</option>
+              </select>
+            </div>
+            <button id="mihomoRefreshBtn" class="btn btn-ghost" type="button">检测连接</button>
+          </div>
+          <div class="field-hint">API 默认端口 <b>9090</b>。直连不佳时经 mihomo API 测速并切换到最快节点（提升不足 15% 时不切换），再通过上方的上游代理访问。也可写成 <code>http://:secret@127.0.0.1:9090</code>。</div>
+          <div class="mihomo-status" id="mihomoStatusText">—</div>
+        </div>
+
+        <div class="field-row">
+          <div class="field threshold-field">
+            <label for="thresholdInput">慢速阈值 (ms)</label>
+            <input id="thresholdInput" type="number" min="100" max="60000" step="100" value="1200">
+          </div>
+          <label class="check">
+            <input type="checkbox" id="autoRouteToggle" checked>
+            <span>自动把慢速 URL 切到代理</span>
+          </label>
+        </div>
+        <div class="config-actions">
+          <button id="saveConfigBtn" class="btn" type="button">保存配置</button>
+          <span id="configMsg" class="msg"></span>
+        </div>
+        </div>
+      </section>
+
+      <section class="card" id="probesCard">
+        <div class="card-head collapsible-head">
+          <span class="label">检测到的 URL</span>
+          <div class="head-actions">
+            <span id="probeCount" class="count">0</span>
+            <button id="refreshBtn" class="btn btn-ghost" type="button">重新检测</button>
+            <button class="collapse-toggle" type="button" aria-label="收起或展开检测到的 URL" aria-expanded="true" title="收起 / 展开"><svg viewBox="0 0 16 16" width="12" height="12" aria-hidden="true"><path d="M4 6l4 4 4-4" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
+          </div>
+        </div>
+        <div class="card-body">
+        <div id="probeList" class="list"></div>
+        </div>
+      </section>
+
+      <section class="card" id="rulesCard">
+        <div class="card-head collapsible-head">
+          <span class="label">手动规则</span>
+          <div class="head-right">
+            <span class="hint" id="rulesHint"></span>
+            <button class="collapse-toggle" type="button" aria-label="收起或展开手动规则" aria-expanded="true" title="收起 / 展开"><svg viewBox="0 0 16 16" width="12" height="12" aria-hidden="true"><path d="M4 6l4 4 4-4" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
+          </div>
+        </div>
+        <div class="card-body">
+        <div id="rulesList" class="list"></div>
+        </div>
+      </section>
+    </main>
+
+    <footer class="foot">
+      <span id="statsText">—</span>
+      <span id="addrText">WASM</span>
+    </footer>
+
+    <div id="toast" class="toast" role="status"></div>
+  </div>
+  <script src="wasm-bridge.js"></script>
+  <script src="popup.js"></script>
+</body>
+</html>
