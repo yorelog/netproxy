@@ -1,3 +1,5 @@
 wasm-core/target/
+extension/wasm/
+dist/
 .playwright-cli/
 *.log

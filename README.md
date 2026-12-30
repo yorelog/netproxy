@@ -72,7 +72,7 @@ rustup target add wasm32-unknown-unknown
 ./scripts/build-wasm.sh
 ```
 
-脚本会生成并复制 `extension/wasm/netproxy.wasm`。仓库已包含一份可直接使用的构建产物；修改 `wasm-core/src/lib.rs` 后重新运行即可。
+脚本会生成并复制 `extension/wasm/netproxy.wasm`（构建产物不纳入 Git）。修改 `wasm-core/src/lib.rs` 后重新运行即可。
 
 ### 2. 加载扩展
 
@@ -155,7 +155,7 @@ netproxy/
 │   ├── manifest.json
 │   ├── background.js           Service Worker：探测、chrome.proxy、标签页与子资源监听
 │   ├── wasm-bridge.js          加载 WASM 并通过 JSON 调用 Rust 导出函数
-│   ├── wasm/netproxy.wasm      构建产物（wasm32-unknown-unknown）
+│   ├── wasm/netproxy.wasm      构建产物（已忽略，由 build-wasm.sh 生成）
 │   ├── popup.html / popup.js / popup.css
 │   └── icons/
 ├── scripts/build-wasm.sh       构建 WASM 并复制到 extension/wasm/
