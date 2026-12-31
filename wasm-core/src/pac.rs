@@ -30,6 +30,11 @@ pub struct PacInput {
     pub proxy_port: u16,
     #[serde(default)]
     pub r#override: Option<PacOverride>,
+    /// Per-session token embedded in the PAC so probe requests can pick
+    /// DIRECT or PROXY_ONLY via their query string without changing the
+    /// browser-wide proxy setting.
+    #[serde(default)]
+    pub probe_token: String,
 }
 
 pub(crate) fn sanitize_pac_host(input: &str) -> String {
@@ -148,6 +153,20 @@ pub fn build_pac_impl(input: &PacInput) -> String {
         None => String::new(),
     };
 
+    let probe_token: String = input
+        .probe_token
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric())
+        .collect();
+    let probe_js = if probe_token.is_empty() {
+        String::new()
+    } else {
+        format!(
+            "  var PROBE_TOKEN = {};\n  if (url) {{\n    var PROBE_MARK = \"__netproxy_probe=\" + PROBE_TOKEN;\n    if (url.indexOf(PROBE_MARK + \"d\") >= 0) return \"DIRECT\";\n    if (url.indexOf(PROBE_MARK + \"p\") >= 0) return PROXY_ONLY;\n  }}\n",
+            js_string(&probe_token)
+        )
+    };
+
     let auto_flag = if input.auto_route { "true" } else { "false" };
 
     format!(
@@ -158,7 +177,7 @@ pub fn build_pac_impl(input: &PacInput) -> String {
   if (h.length > 6 && h.substring(h.length - 6) == ".local") return "DIRECT";
   var PROXY_ONLY = {proxy_only};
   var PROXY_FALLBACK = {proxy_fallback};
-  var RULES = {rules_js};
+{probe_js}  var RULES = {rules_js};
   var POOR = {poor_js};
   var FORCED = {forced_js};
   var AUTO = {auto_flag};

@@ -102,6 +102,10 @@ function listen(server, port = 0) {
 let directPort = 0;
 const directServer = http.createServer((req, res) => {
   directHits.push({ method: req.method, url: req.url, host: req.headers.host });
+  if (String(req.headers.host || '').startsWith('blocked.test')) {
+    req.socket.destroy();
+    return;
+  }
   const urlPath = req.url || '/';
   const delay = urlPath.includes('/slow') ? 1600 : 0;
   let contentType = 'text/html; charset=utf-8';
@@ -373,7 +377,7 @@ try {
     args: [
       `--disable-extensions-except=${EXTENSION_PATH}`,
       `--load-extension=${EXTENSION_PATH}`,
-      '--host-resolver-rules=MAP slow.test 127.0.0.1, MAP slow2.test 127.0.0.1, MAP slow3.test 127.0.0.1, MAP fast.test 127.0.0.1, MAP manual.test 127.0.0.1, MAP sockslow.test 127.0.0.1, MAP page.test 127.0.0.1, MAP res.test 127.0.0.1, MAP slowres.test 127.0.0.1',
+      '--host-resolver-rules=MAP slow.test 127.0.0.1, MAP slow2.test 127.0.0.1, MAP slow3.test 127.0.0.1, MAP fast.test 127.0.0.1, MAP manual.test 127.0.0.1, MAP sockslow.test 127.0.0.1, MAP page.test 127.0.0.1, MAP res.test 127.0.0.1, MAP slowres.test 127.0.0.1, MAP blocked.test 127.0.0.1',
       '--no-sandbox',
       '--disable-dev-shm-usage',
       '--no-first-run',
@@ -671,6 +675,18 @@ try {
   assert.match(fastBody, /DIRECT/, `fast navigation should be direct: ${fastBody}`);
   console.log('fast navigation:', fastBody);
   await navFast.close();
+
+  // A newly seen host whose direct connection fails is retried through the
+  // proxy automatically once the host is forced into the PAC.
+  const blockedUrl = `http://blocked.test:${directPort}/blocked`;
+  const navBlocked = await context.newPage();
+  await navBlocked.goto(blockedUrl, { waitUntil: 'domcontentloaded' }).catch(() => {});
+  const blockedBody = await waitFor(async () => {
+    const text = await navBlocked.locator('body').textContent().catch(() => '');
+    return /PROXIED/.test(text || '') ? text : null;
+  }, { timeout: 15000, interval: 200, label: 'failed navigation auto-recovered via proxy' });
+  console.log('blocked navigation auto-recovered:', blockedBody);
+  await navBlocked.close();
 
   // Current-page resource hosts are tracked and routed through the upstream.
   const pageUrl = `http://page.test:${directPort}/page`;

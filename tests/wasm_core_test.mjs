@@ -133,6 +133,7 @@ assert.match(version, /netproxy 0\.4\.0 \(wasm\)/);
     proxyType: 'http',
     proxyHost: '127.0.0.1',
     proxyPort: 24001,
+    probeToken: 'tok123',
   });
   assert.match(pacHttp, /var PROXY_FALLBACK = "PROXY 127\.0\.0\.1:24001; DIRECT";/);
 
@@ -145,6 +146,19 @@ assert.match(version, /netproxy 0\.4\.0 \(wasm\)/);
   assert.equal(findProxy('https://good.test/', 'good.test'), 'DIRECT');
   assert.equal(findProxy('http://localhost/', 'localhost'), 'DIRECT');
   assert.equal(findProxy('http://printer.local/', 'printer.local'), 'DIRECT');
+  // Probe token overrides normal routing for that request only.
+  assert.equal(
+    findProxy('https://resource.test/?__netproxy_probe=tok123d', 'resource.test'),
+    'DIRECT'
+  );
+  assert.equal(
+    findProxy('https://good.test/?__netproxy_probe=tok123p', 'good.test'),
+    'PROXY 127.0.0.1:24001'
+  );
+  assert.equal(
+    findProxy('https://resource.test/?__netproxy_probe=wrongd', 'resource.test'),
+    'PROXY 127.0.0.1:24001'
+  );
 
   const pacNoUpstream = await NetproxyWasm.buildPac({
     poorHosts: ['slow.test'],

@@ -42,6 +42,19 @@ async function measureFetch(url, timeoutMs) {
   }
 }
 
+function probeTargetUrl(url, mode) {
+  try {
+    const target = new URL(url);
+    target.hash = '';
+    // PAC matches this marker and routes only this probe request to DIRECT or
+    // PROXY_ONLY; the rest of the browser keeps its normal routing.
+    target.searchParams.set('__netproxy_probe', `${PROBE_TOKEN}${mode === 'proxy' ? 'p' : 'd'}`);
+    return target.href;
+  } catch (_) {
+    return url;
+  }
+}
+
 function wasmOutcome(outcome) {
   if (!outcome) return null;
   return {
@@ -68,9 +81,10 @@ async function doProbe(host, url) {
     const info = await refreshUpstreamCache();
     let rec = null;
     try {
-      // 1) Measure direct connectivity by temporarily setting Chrome to DIRECT.
-      await setProxySetting({ mode: 'direct' });
-      const direct = await measureFetch(url, cfg.probe_timeout_ms);
+      // 1) Measure direct connectivity. The probe URL carries a session token
+      //    so the current PAC routes only this request to DIRECT without
+      //    changing the browser-wide proxy setting (other pages keep working).
+      const direct = await measureFetch(probeTargetUrl(url, 'direct'), cfg.probe_timeout_ms);
       let proxy = null;
       let mihomo = null;
       let mihomoRule = null;
@@ -84,8 +98,7 @@ async function doProbe(host, url) {
       }
 
       // 3) In mihomo mode also evaluate the URL against mihomo's /rules config
-      //    (all domain rules + Match) while the browser proxy is still DIRECT,
-      //    so API calls to the local controller are not routed through itself.
+      //    while the browser proxy keeps its normal PAC routing.
       if (cfg.mihomo_enabled) {
         try {
           const mihomoSt = await ensureMihomoStatus(30000, { force: false });
@@ -98,14 +111,7 @@ async function doProbe(host, url) {
       }
 
       if (!directGood && info) {
-        await setProxySetting({
-          mode: 'fixed_servers',
-          rules: {
-            singleProxy: { scheme: info.scheme, host: info.host, port: info.port },
-            bypassList: [],
-          },
-        });
-        proxy = await measureFetch(url, cfg.probe_timeout_ms);
+        proxy = await measureFetch(probeTargetUrl(url, 'proxy'), cfg.probe_timeout_ms);
       }
 
       const cls = await NetproxyWasm.classifyProbe({
@@ -150,6 +156,7 @@ function probeHost(host, url) {
   const p = (async () => {
     const rec = await doProbe(h, url);
     await updateBadge();
+    if (rec) await recoverPendingNavigationFor(h, rec);
     return rec;
   })()
     .catch((err) => {
@@ -170,6 +177,14 @@ function pageUrlKey(url) {
     return parsed.href;
   } catch (_) {
     return String(url || '');
+  }
+}
+
+function urlHostKey(url) {
+  try {
+    return normalizeHost(new URL(url).hostname);
+  } catch (_) {
+    return '';
   }
 }
 
@@ -209,10 +224,15 @@ async function observePageRequest(details) {
   let record = state.page_hosts[key];
   let changed = false;
   if (isMainFrame || !record) {
+    const pageUrl = isMainFrame ? pageUrlKey(details.url) : (record && record.page_url) || '';
+    // Keep discovered hosts on reloads / same-site navigations so subresources
+    // do not fall back to DIRECT on every reload; reset when the site changes.
+    const keepHosts =
+      isMainFrame && !!record && !!record.page_url && urlHostKey(record.page_url) === urlHostKey(pageUrl);
     record = {
-      page_url: isMainFrame ? pageUrlKey(details.url) : (record && record.page_url) || '',
-      hosts: isMainFrame ? [] : (record && record.hosts) || [],
-      truncated: isMainFrame ? false : !!(record && record.truncated),
+      page_url: pageUrl,
+      hosts: isMainFrame && !keepHosts ? [] : (record && record.hosts) || [],
+      truncated: isMainFrame && !keepHosts ? false : !!(record && record.truncated),
       last_seen_ms: Date.now(),
     };
     state.page_hosts[key] = record;
@@ -238,7 +258,13 @@ async function activateTabPage(tab) {
   let record = previous;
   let changed = false;
   if (!record || (record.page_url && record.page_url !== pageUrl)) {
-    record = { page_url: pageUrl, hosts: [], truncated: false, last_seen_ms: Date.now() };
+    const keepHosts = !!record && !!record.page_url && urlHostKey(record.page_url) === urlHostKey(pageUrl);
+    record = {
+      page_url: pageUrl,
+      hosts: keepHosts ? record.hosts : [],
+      truncated: keepHosts ? !!record.truncated : false,
+      last_seen_ms: Date.now(),
+    };
     state.page_hosts[key] = record;
     changed = true;
   } else if (!record.page_url && pageUrl) {
@@ -306,6 +332,98 @@ async function refreshProbes(force) {
     await handleTab(tab);
   }
   return 1;
+}
+
+// ---------------------------------------------------------------------------
+// Navigation recovery: the first main-frame request to a newly seen host is
+// sent before the PAC knows the host, so it may go DIRECT and fail. Once the
+// host is forced through the proxy, retry the navigation instead of leaving
+// the user on an error page (or waiting on a hanging direct connection).
+// ---------------------------------------------------------------------------
+
+const NAV_RECOVERY_COOLDOWN_MS = 60000;
+
+function shouldRecoverNavigationError(error) {
+  const e = String(error || '');
+  if (!e) return true;
+  if (e === 'net::ERR_ABORTED') return false;
+  if (e.startsWith('net::ERR_BLOCKED_BY_')) return false;
+  if (e.startsWith('net::ERR_CERT_')) return false;
+  if (/(PROXY|TUNNEL|SOCKS)/.test(e)) return false;
+  return true;
+}
+
+function trimNavigationRecovery() {
+  while (navigationRecoveryAt.size > 200) {
+    const oldest = navigationRecoveryAt.keys().next().value;
+    navigationRecoveryAt.delete(oldest);
+  }
+}
+
+async function recoverTabViaProxy(tabId, host, url) {
+  await loadState();
+  if (!state.enabled) return false;
+  const info = await refreshUpstreamCache();
+  if (!info) return false;
+  const rule = await NetproxyWasm.findRule(state.rules, host);
+  if (rule && rule.action === 'direct') return false;
+  const key = `${tabId}:${host}`;
+  const now = Date.now();
+  if (now - (navigationRecoveryAt.get(key) || 0) < NAV_RECOVERY_COOLDOWN_MS) return false;
+  navigationRecoveryAt.set(key, now);
+  trimNavigationRecovery();
+  await observePageRequest({ tabId, url, type: 'main_frame' });
+  await refreshProxy();
+  try {
+    await chrome.tabs.update(tabId, { url });
+    return true;
+  } catch (_) {
+    return false;
+  }
+}
+
+async function recoverFailedNavigation(details) {
+  if (!details || details.frameId !== 0) return;
+  if (!Number.isInteger(details.tabId) || details.tabId < 0) return;
+  if (!details.url || !/^https?:\/\//i.test(details.url)) return;
+  if (!shouldRecoverNavigationError(details.error)) return;
+  let parsed;
+  try {
+    parsed = new URL(details.url);
+  } catch (_) {
+    return;
+  }
+  const host = normalizeHost(parsed.hostname);
+  if (!shouldProbeHost(host)) return;
+  try {
+    const tab = await chrome.tabs.get(details.tabId);
+    if (!tab || !tab.active) return;
+    activeTabId = details.tabId;
+  } catch (_) {
+    return;
+  }
+  await recoverTabViaProxy(details.tabId, host, details.url);
+}
+
+async function recoverPendingNavigationFor(host, rec) {
+  if (!rec || !rec.poor || rec.recommended !== 'proxy') return;
+  if (activeTabId === null) return;
+  let tab;
+  try {
+    tab = await chrome.tabs.get(activeTabId);
+  } catch (_) {
+    return;
+  }
+  if (!tab || !tab.active || tab.status !== 'loading') return;
+  const currentUrl = tab.pendingUrl || tab.url || '';
+  let parsed;
+  try {
+    parsed = new URL(currentUrl);
+  } catch (_) {
+    return;
+  }
+  if (normalizeHost(parsed.hostname) !== host) return;
+  await recoverTabViaProxy(activeTabId, host, currentUrl);
 }
 
 // ---------------------------------------------------------------------------

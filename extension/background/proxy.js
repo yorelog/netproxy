@@ -40,10 +40,11 @@ async function buildPacScript() {
     proxyType: info ? info.scheme : 'http',
     proxyHost: info ? info.host : '127.0.0.1',
     proxyPort: info ? info.port : 0,
+    probeToken: PROBE_TOKEN,
   });
 }
 
-async function applyProxyNow() {
+async function applyProxyNowUnlocked() {
   if (!state) return;
   if (!state.enabled) {
     await setProxySetting(null);
@@ -58,6 +59,19 @@ async function applyProxyNow() {
   }
 }
 
+function withApplyLock(fn) {
+  const run = applyChain.then(fn, fn);
+  applyChain = run.then(
+    () => {},
+    () => {}
+  );
+  return run;
+}
+
+function applyProxyNow() {
+  return withApplyLock(applyProxyNowUnlocked);
+}
+
 function withProbeLock(fn) {
   const run = probeChain.then(fn, fn);
   probeChain = run.then(
@@ -68,7 +82,7 @@ function withProbeLock(fn) {
 }
 
 async function refreshProxy() {
-  await withProbeLock(() => applyProxyNow());
+  await applyProxyNow();
   await updateBadge();
 }
 

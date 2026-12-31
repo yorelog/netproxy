@@ -100,6 +100,14 @@ chrome.webRequest.onBeforeRequest.addListener(
   { urls: ['http://*/*', 'https://*/*'] }
 );
 
+if (chrome.webNavigation && chrome.webNavigation.onErrorOccurred) {
+  chrome.webNavigation.onErrorOccurred.addListener((details) => {
+    recoverFailedNavigation(details).catch((err) =>
+      console.warn('[netproxy] navigation recovery failed:', err)
+    );
+  });
+}
+
 chrome.webRequest.onAuthRequired.addListener(
   (details, callback) => {
     if (!details || !details.isProxy) {

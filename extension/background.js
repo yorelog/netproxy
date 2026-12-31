@@ -48,10 +48,29 @@ const MAX_TRACKED_PAGES = 30;
 
 let saveChain = Promise.resolve();
 let probeChain = Promise.resolve();
+let applyChain = Promise.resolve();
 const inflightProbes = new Map();
 let activeTabId = null;
 let pageHostsSaveTimer = null;
 let proxyRefreshTimer = null;
+const navigationRecoveryAt = new Map();
+
+// Probe requests carry this token in their query string; the PAC routes only
+// those requests to DIRECT / PROXY_ONLY while all other traffic keeps the
+// normal routing. Generated per service-worker session.
+function makeProbeToken() {
+  try {
+    if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+      return crypto.randomUUID().replace(/-/g, '');
+    }
+  } catch (_) {
+    // fall through
+  }
+  return (
+    Math.random().toString(36).slice(2) + Math.random().toString(36).slice(2) + Date.now().toString(36)
+  );
+}
+const PROBE_TOKEN = makeProbeToken();
 
 function defaultState() {
   return {

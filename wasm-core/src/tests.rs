@@ -152,6 +152,7 @@ fn pac_contains_rules_and_proxy() {
             host: "bad.test".into(),
             action: "proxy".into(),
         }),
+        probe_token: "tok123".into(),
     };
     let pac = build_pac_impl(&input);
     assert!(pac.contains("SOCKS5 127.0.0.1:24002"));
@@ -172,6 +173,7 @@ fn pac_uses_direct_without_configured_upstream() {
         proxy_host: String::new(),
         proxy_port: 0,
         r#override: None,
+        probe_token: String::new(),
     };
     let pac = build_pac_impl(&input);
     assert!(pac.contains("var PROXY_FALLBACK = \"DIRECT\";"));
